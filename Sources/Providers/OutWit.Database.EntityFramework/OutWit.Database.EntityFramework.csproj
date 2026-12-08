@@ -1,11 +1,11 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     
-    <Version>14.0.2</Version>
+    <Version>15.0.0</Version>
     <Description>Entity Framework Core provider for WitDatabase. Full EF Core support including migrations, scaffolding, LINQ translation, and design-time services.</Description>
     <PackageTags>OutWit;database;entity-framework;ef-core;orm;linq;migrations;scaffolding</PackageTags>
   </PropertyGroup>
@@ -20,8 +20,8 @@
       `dotnet ef` supplies Design itself, as it does for every other provider.
   -->
   <ItemGroup>
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.10" />
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.10"
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.15" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.15"
                       PrivateAssets="all" IncludeAssets="compile" />
 
     <!--
@@ -31,7 +31,7 @@
         clean too and the warning does not train everyone to ignore NU1903. Private, because nothing
         here uses XML signing. Remove once Design stops depending on a vulnerable MSBuild.
     -->
-    <PackageReference Include="System.Security.Cryptography.Xml" Version="10.0.14"
+    <PackageReference Include="System.Security.Cryptography.Xml" Version="10.0.15"
                       PrivateAssets="all" />
   </ItemGroup>
 
