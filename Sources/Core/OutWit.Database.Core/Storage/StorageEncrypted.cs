@@ -10,7 +10,7 @@ namespace OutWit.Database.Core.Storage
     /// <summary>
     /// Storage wrapper that encrypts/decrypts pages transparently.
     /// </summary>
-    public sealed class StorageEncrypted : IStorage, IPasswordRewrapSource
+    public sealed class StorageEncrypted : IStorage, IPasswordRewrapSource, IAtomicFlushStorage
     {
         #region Constants
 
@@ -363,6 +363,16 @@ namespace OutWit.Database.Core.Storage
                 m_disposed = true;
             }
         }
+
+        #endregion
+
+        #region IAtomicFlushStorage
+
+        /// <inheritdoc/>
+        public bool IsFlushAtomic => m_innerStorage is IAtomicFlushStorage { IsFlushAtomic: true };
+
+        /// <inheritdoc/>
+        public bool HasUnflushedWrites => m_innerStorage is IAtomicFlushStorage { HasUnflushedWrites: true };
 
         #endregion
 

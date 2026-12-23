@@ -44,7 +44,7 @@ public sealed class StoreBTree : IKeyValueStore, IKeyValueStoreStatistics, IProv
     /// <param name="pageSize">Page size in bytes (default 4096).</param>
     /// <param name="cacheSize">Number of pages to cache (default 1000).</param>
     public StoreBTree(string filePath, int pageSize = 4096, int cacheSize = 1000)
-        : this(new StorageFile(filePath, pageSize), cacheSize, ownsStorage: true)
+        : this(StorageJournaled.Open(filePath, pageSize), cacheSize, ownsStorage: true)
     {
     }
 
@@ -153,7 +153,7 @@ public sealed class StoreBTree : IKeyValueStore, IKeyValueStoreStatistics, IProv
         int cacheSize = 1000,
         CancellationToken cancellationToken = default)
     {
-        var storage = new StorageFile(filePath, pageSize);
+        var storage = StorageJournaled.Open(filePath, pageSize);
         return await CreateAsync(storage, cacheSize, ownsStorage: true, providerMetadata: null, cancellationToken)
             .ConfigureAwait(false);
     }

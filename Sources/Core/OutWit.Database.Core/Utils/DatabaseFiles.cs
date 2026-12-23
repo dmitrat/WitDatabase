@@ -28,6 +28,12 @@ namespace OutWit.Database.Core.Utils
         /// </summary>
         public const string LOCK_SUFFIX = ".lock";
 
+        /// <summary>
+        /// Suffix of the page journal that makes a commit atomic. The file is there while the database is
+        /// open and after an interruption, never after an ordinary close.
+        /// </summary>
+        public const string PAGE_JOURNAL_SUFFIX = ".pagejournal";
+
         #endregion
 
         #region Paths
@@ -86,6 +92,24 @@ namespace OutWit.Database.Core.Utils
             return databasePath + LOCK_SUFFIX;
         }
 
+        /// <summary>
+        /// Gets the page journal that sits beside a database file or an index file.
+        /// </summary>
+        /// <param name="filePath">Path of the data file.</param>
+        /// <returns>The page journal path, or null when the data file path is empty.</returns>
+        /// <remarks>
+        /// Not to be confused with <see cref="GetJournalPath"/>, the journal of keys and values that
+        /// <c>Journal=wal</c> and <c>Journal=rollback</c> ask for. A copy of an interrupted database is
+        /// only complete with this file.
+        /// </remarks>
+        public static string? GetPageJournalPath(string? filePath)
+        {
+            if (string.IsNullOrEmpty(filePath))
+                return null;
+
+            return filePath + PAGE_JOURNAL_SUFFIX;
+        }
+
         #endregion
 
         #region Delete
@@ -112,6 +136,13 @@ namespace OutWit.Database.Core.Utils
             if (journalPath != null && File.Exists(journalPath))
             {
                 File.Delete(journalPath);
+                deleted = true;
+            }
+
+            var pageJournalPath = GetPageJournalPath(filePath);
+            if (pageJournalPath != null && File.Exists(pageJournalPath))
+            {
+                File.Delete(pageJournalPath);
                 deleted = true;
             }
 

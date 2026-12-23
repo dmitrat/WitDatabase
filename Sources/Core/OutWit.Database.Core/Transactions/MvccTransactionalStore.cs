@@ -45,6 +45,8 @@ namespace OutWit.Database.Core.Transactions
         private readonly WitIsolationLevel m_defaultIsolationLevel;
         private readonly object m_txLock = new();
         private readonly object m_commitLock = new();
+
+        private readonly AsyncReaderWriterLock m_flushGate = new();
         private readonly HashSet<MvccTransaction> m_activeTransactions = new();
         private long m_nextTransactionId = 1;
         private bool m_disposed;
@@ -82,6 +84,18 @@ namespace OutWit.Database.Core.Transactions
         /// Never held across <c>Flush</c>, <c>ReleaseLocks</c> or the wait queue.
         /// </remarks>
         internal object CommitLock => m_commitLock;
+
+        /// <summary>
+        /// Keeps a flush away from the middle of a commit. A commit holds it for reading while it installs
+        /// its versions, a flush for writing.
+        /// </summary>
+        /// <remarks>
+        /// The versions of a transaction go into the store one by one, and every commit flushes the whole
+        /// store. Without the gate the flush of one transaction made the first half of another durable, and a
+        /// process killed at that moment came back with half a transaction. It is taken before
+        /// <see cref="CommitLock"/> and never held across a commit's own flush.
+        /// </remarks>
+        internal AsyncReaderWriterLock FlushGate => m_flushGate;
 
         #endregion
 
@@ -458,7 +472,16 @@ namespace OutWit.Database.Core.Transactions
         public void Flush()
         {
             ThrowIfDisposed();
-            m_mvccStore.Flush();
+
+            m_flushGate.EnterWrite();
+            try
+            {
+                m_mvccStore.Flush();
+            }
+            finally
+            {
+                m_flushGate.ExitWrite();
+            }
         }
 
         /// <inheritdoc/>
@@ -471,14 +494,32 @@ namespace OutWit.Database.Core.Transactions
         public void Checkpoint()
         {
             ThrowIfDisposed();
-            m_mvccStore.Checkpoint();
+
+            m_flushGate.EnterWrite();
+            try
+            {
+                m_mvccStore.Checkpoint();
+            }
+            finally
+            {
+                m_flushGate.ExitWrite();
+            }
         }
 
         /// <inheritdoc/>
-        public ValueTask FlushAsync(CancellationToken cancellationToken = default)
+        public async ValueTask FlushAsync(CancellationToken cancellationToken = default)
         {
             ThrowIfDisposed();
-            return m_mvccStore.FlushAsync(cancellationToken);
+
+            await m_flushGate.EnterWriteAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await m_mvccStore.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                m_flushGate.ExitWrite();
+            }
         }
 
         #endregion
@@ -702,6 +743,7 @@ namespace OutWit.Database.Core.Transactions
             m_rowLockManager.Dispose();
             m_mvccStore.Dispose();
             m_lockManager?.Dispose();
+            m_flushGate.Dispose();
         }
 
         /// <summary>
@@ -748,6 +790,7 @@ namespace OutWit.Database.Core.Transactions
                 m_mvccStore.Dispose();
 
             m_lockManager?.Dispose();
+            m_flushGate.Dispose();
         }
 
         #endregion

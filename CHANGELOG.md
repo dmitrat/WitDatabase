@@ -1,5 +1,43 @@
 ﻿# Changelog
 
+## Unreleased
+
+**A commit is atomic against a killed process and a power failure.** Until now an interruption in the
+middle of a commit could leave a part of the transaction, damage rows the transaction had not touched,
+or leave a file that would not open - in every B+Tree configuration, inside an explicit transaction as
+well, and with `Journal=wal` and `Journal=rollback` too, because those keep keys and values and cannot
+repair a page. No change to the format of the database file.
+
+### How
+
+A database file, and every index file, has a page journal beside it: `<file>.pagejournal`. Changed pages
+go there first, one flush makes the commit durable, and then they are copied to their places. The next
+open finishes a copy that was interrupted. An ordinary close removes the journal. It lies under the
+encryption, so it holds encrypted pages only.
+
+`CommitInterruptionTests` interrupts a commit at every operation on the disk - as a killed process, in
+the middle of a write, and as a power failure that keeps any part of what was not flushed - and does the
+same to the recovery. The same tests without the journal are the control, and they find damage.
+
+### What changes for you
+
+- **A small commit takes about twice as long**, because it waits for the disk twice. Large commits and
+  statements over many rows do not take measurably longer.
+- **A copy of an interrupted database has to include the journal**, and a database file replaced by a
+  backup must not keep the journal of the file it replaced: it is refused with an error.
+- An older version does not know the journal. Open an interrupted database once with this one first.
+- New: `WithoutAtomicCommit()`, `WithStorage(storage, pageJournal)`, `IPageJournalFile`,
+  `IAtomicFlushStorage`, `StorageJournaled`, `DatabaseFiles.GetPageJournalPath`.
+
+### Also fixed
+
+- With MVCC, the flush of one commit could make durable the first half of another one that was being
+  written by another thread. A flush now waits for it, and commits that wait together share a flush.
+- An overflow chain that leads back to itself was followed until the memory was gone. It is reported as
+  `InvalidDataException`, and so is a chain that leads to a page of another kind, whose bytes were
+  returned as part of the value before.
+- A journal that cannot be replayed no longer keeps its file open after `Build` has failed.
+
 ## 14.0.2
 
 **Two defects one client application found, a desktop tool that keeps a database open for its

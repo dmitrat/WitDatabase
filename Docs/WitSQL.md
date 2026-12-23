@@ -1536,41 +1536,49 @@ database reports it as not found. `Transactions=false` is the one worth reading 
 durable *because* each statement runs in an implicit transaction, and with the transaction layer
 switched off there is none.
 
-### A statement that did not return is not atomic
+### A commit is whole or absent
 
-Everything above is about a statement, or a commit, that **returned**. A process that dies in the
-**middle** of one is a different question, and the answer is a documented limit rather than a defect
-being worked on.
+Everything above is about a statement, or a commit, that **returned**. A process that is killed, or a
+machine that loses its power, in the **middle** of one leaves the database as it was before: the
+transaction is there as a whole or not at all, and no other row is touched. A statement in autocommit is
+a transaction of its own, so the same holds for it.
 
-**A statement in autocommit puts its writes on the media as it runs.** Counted, not timed - an
-`UPDATE` over 20,000 rows with a page cache of eight, `StatementReachesTheMediaTests`:
+This is so by default, with and without MVCC, with and without encryption, at every cache size
+(`CommitInterruptionTests` interrupts a commit at every single operation on the disk, and the recovery
+after it as well).
 
-| how the statement runs | pages on the media **before** it ends |
-|---|---|
-| autocommit, `MVCC=false` | 2,222 |
-| autocommit, MVCC (the default) | 10,245 |
-| inside an explicit transaction, either store | **0** - all of them at the commit |
+**It is done by a page journal beside the file**, `<database>.pagejournal`, and one beside every index
+file. Pages that change are written there first; a commit makes the journal durable, and only then
+copies the pages to their places. The next open finishes a copy that was interrupted. What follows from it:
 
-So a kill in the middle of a statement leaves part of it behind, and what that looks like depends on
-the configuration:
+- The file is there while the database is open and after an interruption. An ordinary close removes it.
+- **A copy of a database that was interrupted has to include it.** Without the journal the copy can be
+  damaged, because the journal is where the last commit is.
+- A journal that belongs to another database, or to another state of this one, is refused with an error
+  and nothing is changed. This is what happens when the database file alone is replaced by a backup:
+  delete the journal together with the file it belonged to.
+- A version before the page journal does not know the file. Open an interrupted database once with this
+  version, and close it, before an older one reads it.
+- Every commit waits for the disk twice, once for the journal and once for the file. A small commit
+  therefore takes about twice as long as without it; a large one and a statement over many rows do not
+  take measurably longer. Many small writes belong in one transaction, now as before.
 
-| configuration | after a kill in the middle of an `UPDATE` |
-|---|---|
-| MVCC - the default | **the database will not open**: pages have moved on and the header has not |
-| `MVCC=false`, no journal | it opens with the statement **half applied** |
-| `MVCC=false;Journal=wal` or `Journal=rollback` | clean - the journal holds the before-images |
-| **any configuration, inside an explicit transaction** | **clean** - nothing had reached the media |
+`WithoutAtomicCommit()` on the builder turns it off, for data that can be made again. A custom `IStorage`
+gets it by `WithStorage(storage, pageJournal)`; without a journal of its own a commit there is not atomic
+against an interruption.
 
-**The rule that follows, and it is the useful part: wrap a large write in an explicit transaction and
-it becomes all-or-nothing against an abrupt end.** The same write left to autocommit is not. This
-costs nothing else - a transaction that commits is exactly as durable, and it is faster, because one
-commit flushes once instead of once per statement.
+**What it does not cover:**
 
-The default configuration has no crash-recovery mechanism and no setting turns one on: the two
-journals cannot be combined with MVCC, and the builder says so. Closing the window without a journal
-would mean buffering every statement in memory in proportion to its size - the `UPDATE` above would
-hold about ten thousand pages before writing any of them - which is why the limit is documented
-rather than removed.
+- **A secondary index is a file of its own**, and its commit is separate from the one of the table. Each
+  file is whole after an interruption, and the two can be one commit apart. A `CREATE INDEX` that was
+  interrupted is described in `KnownIssues.md`, issue 14.
+- **With MVCC, a statement in autocommit that runs at the same moment as the commit of another
+  transaction.** It writes its rows as it goes, and the other commit makes durable what is there by
+  then. Inside an explicit transaction nothing is written before the commit, and commits wait for each
+  other.
+- `Store=lsm` keeps its own write-ahead log and has no page journal.
+- `Journal=wal` and `Journal=rollback` are still accepted for `MVCC=false`. They are not needed for
+  this any more.
 
 ### Selecting a provider from another package
 

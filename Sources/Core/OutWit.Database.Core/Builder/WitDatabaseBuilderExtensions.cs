@@ -71,6 +71,34 @@ public static class WitDatabaseBuilderExtensions
         return builder;
     }
 
+    /// <summary>
+    /// Use a custom storage implementation, and make its commits atomic with a page journal.
+    /// </summary>
+    /// <param name="builder">The builder.</param>
+    /// <param name="storage">The storage.</param>
+    /// <param name="pageJournal">Where the journal is kept. It has to survive whatever the storage survives.</param>
+    /// <returns>The builder.</returns>
+    public static WitDatabaseBuilder WithStorage(this WitDatabaseBuilder builder, IStorage storage, IPageJournalFile pageJournal)
+    {
+        ArgumentNullException.ThrowIfNull(pageJournal);
+
+        builder.Options.CustomStorage = storage;
+        builder.Options.CustomPageJournal = pageJournal;
+        return builder;
+    }
+
+    /// <summary>
+    /// Writes pages to their places without a page journal. An interruption in the middle of a commit then
+    /// damages the database: use it only for data that can be made again.
+    /// </summary>
+    /// <param name="builder">The builder.</param>
+    /// <returns>The builder.</returns>
+    public static WitDatabaseBuilder WithoutAtomicCommit(this WitDatabaseBuilder builder)
+    {
+        builder.Options.AtomicCommit = false;
+        return builder;
+    }
+
     #endregion
 
     #region Engine Selection

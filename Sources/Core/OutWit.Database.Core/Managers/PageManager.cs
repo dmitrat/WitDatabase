@@ -675,6 +675,12 @@ public sealed class PageManager : IDisposable, IAsyncDisposable
     /// without the first <c>Flush</c> the operating system is free to reorder the two, and the order
     /// would exist only in this method rather than on the disk.
     /// </para>
+    /// <para>
+    /// <b>A storage whose flush is atomic gets the pages and the header in ONE flush.</b> There the order
+    /// inside it does not matter, and a flush between the two would make two commits of one: the pages of
+    /// the new state under the header of the old one. The header goes into every such flush, because a page
+    /// journal recognises its database by it - see <see cref="Storage.StorageJournaled"/>.
+    /// </para>
     /// </remarks>
     public void Flush()
     {
@@ -685,6 +691,20 @@ public sealed class PageManager : IDisposable, IAsyncDisposable
             if (!m_initialized) return;
 
             m_cache.FlushAll();
+
+            if (m_storage is IAtomicFlushStorage { IsFlushAtomic: true } atomicStorage)
+            {
+                if (m_headerDirty || atomicStorage.HasUnflushedWrites)
+                {
+                    m_header.TransactionCounter++;
+                    SaveHeaderImmediate();
+                }
+
+                m_storage.Flush();
+                m_headerDirty = false;
+
+                return;
+            }
 
             // The pages, durable, before anything counts them.
             m_storage.Flush();
@@ -716,6 +736,25 @@ public sealed class PageManager : IDisposable, IAsyncDisposable
         }
 
         await m_cache.FlushAllAsync(cancellationToken).ConfigureAwait(false);
+
+        // One flush for the pages and the header - see Flush().
+        if (m_storage is IAtomicFlushStorage { IsFlushAtomic: true } atomicStorage)
+        {
+            if (needsSaveHeader || atomicStorage.HasUnflushedWrites)
+            {
+                lock (m_lock)
+                    m_header.TransactionCounter++;
+
+                await SaveHeaderImmediateAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            await m_storage.FlushAsync(cancellationToken).ConfigureAwait(false);
+
+            lock (m_lock)
+                m_headerDirty = false;
+
+            return;
+        }
 
         // The pages, durable, before anything counts them - see Flush() for why the header is last.
         await m_storage.FlushAsync(cancellationToken).ConfigureAwait(false);

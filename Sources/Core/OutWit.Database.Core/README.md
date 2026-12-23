@@ -28,6 +28,7 @@ OutWit.Database.Core is a production-ready embedded database engine designed for
 - **Encryption**: AES-GCM (built-in), ChaCha20-Poly1305 (via BouncyCastle)
 - **Secondary Indexes**: Unique and non-unique, with auto-persistence
 - **WAL and Recovery**: Write-ahead logging, crash recovery
+- **Atomic commits**: A page journal beside the file makes every commit whole or absent after a killed process or a power failure
 - **Blazor WASM**: IndexedDB storage provider for browser-based apps
 - **.NET 10**: Targets the current .NET version
 
