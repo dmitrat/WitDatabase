@@ -9,7 +9,7 @@ This package provides an alternative encryption algorithm when AES-NI hardware a
 ## Installation
 
 ```xml
-<PackageReference Include="OutWit.Database.Core.BouncyCastle" Version="15.0.0" />
+<PackageReference Include="OutWit.Database.Core.BouncyCastle" Version="15.1.0" />
 ```
 
 ---
