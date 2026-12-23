@@ -599,6 +599,10 @@ dialog counted them before anything ran and said so on screen, and this engine's
 
 ### What is still open, and it is the engine's half
 
+> **Fixed.** A database file has a page journal now, on by default and with MVCC as well, and a commit
+> interrupted at any point is whole or absent. See "A commit is whole or absent" in `WitSQL.md`. What
+> follows is the record of how it was before.
+
 Studio no longer ends without flushing, but **an abrupt end still leaves an
 unreadable file** - a crash, a kill, a power cut. Run 4 above is that defect
 reproduced in the shipping application on demand, with no probe involved: work in
@@ -662,6 +666,12 @@ page reaches the disk on its own whenever the cache **evicts** it (`EvictSlot` w
 if `IsDirty`), with nothing ordering that write against the header.
 
 ### FIXED, 2026-08-07
+
+> **Fixed**, by the second of the three ways named below: the paged store has a journal that is replayed
+> at open, and it works with MVCC. An explicit transaction was **not** atomic either, contrary to what
+> this section says further down: nothing reaches the media before its commit, but the commit itself
+> writes many pages, and an interruption in the middle of them left a part of the transaction or a file
+> that would not open. The index half - issue 14 - is still open.
 
 **`SchemaCatalog.MakeDurable`** - an autocommit schema write is made durable where
 it is written, so no schema writer added later can forget it. That is the same

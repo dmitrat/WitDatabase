@@ -892,14 +892,27 @@ public sealed class WitDatabaseBuilder
             return BuildCustomStorage(Options.CustomStorage, cryptoProvider);
 
         int storagePageSize = CalculateStoragePageSize(cryptoProvider);
-        var baseStorage = CreateBaseStorage(storagePageSize);
 
-        if (cryptoProvider == null)
-            return baseStorage;
+        // Before the file, because opening the file creates it - and a journal beside a file that is not
+        // there belongs to a database that was deleted.
+        var pageJournal = OpenPageJournal(Options.UseMemoryStorage ? null : Options.FilePath);
+        IStorage baseStorage;
 
         try
         {
-            return WrapEncrypted(baseStorage, cryptoProvider);
+            baseStorage = CreateBaseStorage(storagePageSize);
+        }
+        catch
+        {
+            pageJournal?.Dispose();
+            throw;
+        }
+
+        try
+        {
+            return cryptoProvider == null
+                ? WithPageJournal(baseStorage, pageJournal, headerPage: 0)
+                : WrapEncrypted(baseStorage, cryptoProvider, pageJournal);
         }
         catch
         {
@@ -908,9 +921,24 @@ public sealed class WitDatabaseBuilder
             // "the process cannot access the file" instead of "wrong password". Measured 2026-08-15
             // by two cases in PasswordRewrapTests, which is how it was found - both were about the
             // rewrap and neither was about this.
+            pageJournal?.Dispose();
             baseStorage.Dispose();
             throw;
         }
+    }
+
+    private IPageJournalFile? OpenPageJournal(string? path)
+    {
+        return Options.AtomicCommit && !string.IsNullOrEmpty(path)
+            ? StorageJournaled.OpenJournal(path)
+            : null;
+    }
+
+    private static IStorage WithPageJournal(IStorage storage, IPageJournalFile? pageJournal, long headerPage)
+    {
+        return pageJournal == null
+            ? storage
+            : new StorageJournaled(storage, pageJournal, headerPage);
     }
 
     /// <summary>
@@ -935,19 +963,29 @@ public sealed class WitDatabaseBuilder
     /// <see cref="WitDatabaseBuilderExtensions.WithLegacyEncryption"/>.</description></item>
     /// </list>
     /// </remarks>
-    private IStorage WrapEncrypted(IStorage baseStorage, ICryptoProvider cryptoProvider, byte[]? sharedDataKey = null)
+    private IStorage WrapEncrypted(
+        IStorage baseStorage, ICryptoProvider cryptoProvider, IPageJournalFile? pageJournal, byte[]? sharedDataKey = null)
     {
+        // The preamble is read from and written to the storage itself, never through the page journal: a
+        // reserved block of nonce numbers must stay reserved when the commit it was needed for is dropped.
         var shape = CryptoPreamble.Inspect(baseStorage, out var header);
+
+        // The preamble is durable before the first page is written, so a journal beside a database without
+        // one is a leftover.
+        if (shape == CryptoPreamble.Shape.Empty)
+            pageJournal?.Delete();
 
         return shape switch
         {
             CryptoPreamble.Shape.Other => LegacyEncryptionAllowed
-                ? new StorageEncrypted(baseStorage, new EncryptorPage(cryptoProvider, GetEncryptionSalt()))
+                ? new StorageEncrypted(
+                    WithPageJournal(baseStorage, pageJournal, headerPage: 0),
+                    new EncryptorPage(cryptoProvider, GetEncryptionSalt()))
                 : throw LegacyRefused("This database", isDirectory: false),
 
-            CryptoPreamble.Shape.Empty => CreateWithPreamble(baseStorage, cryptoProvider, sharedDataKey),
+            CryptoPreamble.Shape.Empty => CreateWithPreamble(baseStorage, cryptoProvider, pageJournal, sharedDataKey),
 
-            _ => OpenWithPreamble(baseStorage, cryptoProvider, header, sharedDataKey)
+            _ => OpenWithPreamble(baseStorage, cryptoProvider, header, pageJournal, sharedDataKey)
         };
     }
 
@@ -1055,7 +1093,8 @@ public sealed class WitDatabaseBuilder
         return Directory.Exists(directory) && Directory.GetFiles(directory, "sst_*.sst").Length > 0;
     }
 
-    private IStorage CreateWithPreamble(IStorage baseStorage, ICryptoProvider cryptoProvider, byte[]? sharedDataKey)
+    private IStorage CreateWithPreamble(
+        IStorage baseStorage, ICryptoProvider cryptoProvider, IPageJournalFile? pageJournal, byte[]? sharedDataKey)
     {
         var password = sharedDataKey == null ? EncryptionPassword() : null;
 
@@ -1085,14 +1124,15 @@ public sealed class WitDatabaseBuilder
         var preamble = CryptoPreamble.Create(baseStorage, header);
 
         return new StorageEncrypted(
-            baseStorage,
+            WithPageJournal(baseStorage, pageJournal, headerPage: CryptoPreamble.PREAMBLE_PAGE + 1),
             new EncryptorPageSequenced(provider, preamble),
             pageOffset: CryptoPreamble.PREAMBLE_PAGE + 1,
             preamble: preamble);
     }
 
     private IStorage OpenWithPreamble(
-        IStorage baseStorage, ICryptoProvider cryptoProvider, CryptoHeader header, byte[]? sharedDataKey)
+        IStorage baseStorage, ICryptoProvider cryptoProvider, CryptoHeader header, IPageJournalFile? pageJournal,
+        byte[]? sharedDataKey)
     {
         ICryptoProvider provider;
 
@@ -1114,7 +1154,7 @@ public sealed class WitDatabaseBuilder
         var preamble = CryptoPreamble.Open(baseStorage, header);
 
         return new StorageEncrypted(
-            baseStorage,
+            WithPageJournal(baseStorage, pageJournal, headerPage: CryptoPreamble.PREAMBLE_PAGE + 1),
             new EncryptorPageSequenced(provider, preamble),
             pageOffset: CryptoPreamble.PREAMBLE_PAGE + 1,
             preamble: preamble);
@@ -1133,7 +1173,7 @@ public sealed class WitDatabaseBuilder
     private IStorage BuildCustomStorage(IStorage customStorage, ICryptoProvider? cryptoProvider)
     {
         if (cryptoProvider == null)
-            return customStorage;
+            return WithPageJournal(customStorage, Options.CustomPageJournal, headerPage: 0);
 
         // Encryption spends Overhead bytes of every physical page on the nonce and tag, so the
         // logical page size the rest of the engine sees is PageSize - Overhead - and that has to
@@ -1154,7 +1194,7 @@ public sealed class WitDatabaseBuilder
                 $"or build the database without encryption.");
         }
 
-        return WrapEncrypted(customStorage, cryptoProvider);
+        return WrapEncrypted(customStorage, cryptoProvider, Options.CustomPageJournal);
     }
 
     private int CalculateStoragePageSize(ICryptoProvider? cryptoProvider)
@@ -1397,11 +1437,26 @@ public sealed class WitDatabaseBuilder
             };
         }
 
-        return new TransactionalStore(
-            store,
-            BuildJournal(),
-            lockManager,
-            ownsStore: true);
+        var journal = BuildJournal();
+
+        try
+        {
+            return new TransactionalStore(
+                store,
+                journal,
+                lockManager,
+                ownsStore: true);
+        }
+        catch
+        {
+            // The store replays the journal in its constructor, so a journal that cannot be replayed
+            // leaves nobody to close it: its file stayed open for the life of the process, and the
+            // database could not be opened again even after the cause was gone.
+            if (!ReferenceEquals(journal, Options.CustomJournal))
+                (journal as IDisposable)?.Dispose();
+
+            throw;
+        }
     }
 
     #endregion
@@ -1514,17 +1569,19 @@ public sealed class WitDatabaseBuilder
                 if (cryptoProvider != null && encryptionSalt != null)
                 {
                     storagePageSize = pageSize + cryptoProvider.Overhead;
+                    var pageJournal = OpenPageJournal(indexPath);
                     var baseStorage = new StorageFile(indexPath, storagePageSize);
 
                     // Through the same three-way choice the database file makes, so an index written
                     // before the crypto header keeps opening and a new one gets the new format. The
                     // data key is the database's: an index sidecar is part of the same set, and
                     // deriving a separate one would cost a full PBKDF2 per index per open.
-                    storage = WrapEncrypted(baseStorage, cryptoProvider.Clone(), m_dataKey);
+                    storage = WrapEncrypted(baseStorage, cryptoProvider.Clone(), pageJournal, m_dataKey);
                 }
                 else
                 {
-                    storage = new StorageFile(indexPath, storagePageSize);
+                    var pageJournal = OpenPageJournal(indexPath);
+                    storage = WithPageJournal(new StorageFile(indexPath, storagePageSize), pageJournal, headerPage: 0);
                 }
 
                 // The indexes follow the database's own configuration here too - a cache provider chosen

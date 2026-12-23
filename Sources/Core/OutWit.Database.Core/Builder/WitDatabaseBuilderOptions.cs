@@ -101,6 +101,18 @@ public sealed class WitDatabaseBuilderOptions
     /// </summary>
     public IStorage? CustomStorage { get; set; }
 
+    /// <summary>
+    /// Where the page journal of <see cref="CustomStorage"/> is kept. Without it a commit on a custom
+    /// storage is not atomic against an interruption.
+    /// </summary>
+    public IPageJournalFile? CustomPageJournal { get; set; }
+
+    /// <summary>
+    /// Whether a B+Tree database in a file keeps a page journal, which makes every commit atomic against
+    /// a killed process and a power failure. Defaults to <c>true</c>.
+    /// </summary>
+    public bool AtomicCommit { get; set; } = true;
+
     #endregion
 
     #region Encryption Configuration

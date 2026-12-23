@@ -752,32 +752,40 @@ namespace OutWit.Database.Core.Transactions
                 //
                 // Validation is inside for a second reason: outside, two writers could both pass and
                 // both install, losing one of the updates.
-                long commitTimestamp;
-                lock (m_store.CommitLock)
+                m_store.FlushGate.EnterRead();
+                try
                 {
-                    ValidateNoConflicts();
-
-                    commitTimestamp = m_timestampManager.GetNextTimestamp();
-
-                    foreach (var (key, (newValue, _)) in m_changes)
+                    long commitTimestamp;
+                    lock (m_store.CommitLock)
                     {
-                        if (newValue == null)
+                        ValidateNoConflicts();
+
+                        commitTimestamp = m_timestampManager.GetNextTimestamp();
+
+                        foreach (var (key, (newValue, _)) in m_changes)
                         {
-                            m_store.DeleteVersion(key, commitTimestamp, TransactionId);
+                            if (newValue == null)
+                            {
+                                m_store.DeleteVersion(key, commitTimestamp, TransactionId);
+                            }
+                            else
+                            {
+                                m_store.PutVersion(key, newValue, commitTimestamp, TransactionId);
+                            }
                         }
-                        else
-                        {
-                            m_store.PutVersion(key, newValue, commitTimestamp, TransactionId);
-                        }
+
+                        // Marks the records committed and calls MarkCommitted on the timestamp manager
+                        // itself - calling it again here would be redundant.
+                        m_store.CommitTransaction(TransactionId, commitTimestamp);
+
+                        State = TransactionState.Committed;
+
+                        m_timestampManager.Publish(commitTimestamp);
                     }
-
-                    // Marks the records committed and calls MarkCommitted on the timestamp manager
-                    // itself - calling it again here would be redundant.
-                    m_store.CommitTransaction(TransactionId, commitTimestamp);
-
-                    State = TransactionState.Committed;
-
-                    m_timestampManager.Publish(commitTimestamp);
+                }
+                finally
+                {
+                    m_store.FlushGate.ExitRead();
                 }
 
                 // Make the commit durable before returning. Without this a successful COMMIT was
@@ -811,30 +819,38 @@ namespace OutWit.Database.Core.Transactions
                 // would leave the transaction partly applied, which is the very thing this closes.
                 cancellationToken.ThrowIfCancellationRequested();
 
-                long commitTimestamp;
-                lock (m_store.CommitLock)
+                await m_store.FlushGate.EnterReadAsync(cancellationToken).ConfigureAwait(false);
+                try
                 {
-                    ValidateNoConflicts();
-
-                    commitTimestamp = m_timestampManager.GetNextTimestamp();
-
-                    foreach (var (key, (newValue, _)) in m_changes)
+                    long commitTimestamp;
+                    lock (m_store.CommitLock)
                     {
-                        if (newValue == null)
+                        ValidateNoConflicts();
+
+                        commitTimestamp = m_timestampManager.GetNextTimestamp();
+
+                        foreach (var (key, (newValue, _)) in m_changes)
                         {
-                            m_store.DeleteVersion(key, commitTimestamp, TransactionId);
+                            if (newValue == null)
+                            {
+                                m_store.DeleteVersion(key, commitTimestamp, TransactionId);
+                            }
+                            else
+                            {
+                                m_store.PutVersion(key, newValue, commitTimestamp, TransactionId);
+                            }
                         }
-                        else
-                        {
-                            m_store.PutVersion(key, newValue, commitTimestamp, TransactionId);
-                        }
+
+                        m_store.CommitTransaction(TransactionId, commitTimestamp);
+
+                        State = TransactionState.Committed;
+
+                        m_timestampManager.Publish(commitTimestamp);
                     }
-
-                    m_store.CommitTransaction(TransactionId, commitTimestamp);
-
-                    State = TransactionState.Committed;
-
-                    m_timestampManager.Publish(commitTimestamp);
+                }
+                finally
+                {
+                    m_store.FlushGate.ExitRead();
                 }
 
                 // See Commit(): the commit is not durable until the store has been flushed.
