@@ -1,6 +1,6 @@
 ﻿# Changelog
 
-## Unreleased
+## 15.1.0
 
 **A commit is atomic against a killed process and a power failure.** Until now an interruption in the
 middle of a commit could leave a part of the transaction, damage rows the transaction had not touched,

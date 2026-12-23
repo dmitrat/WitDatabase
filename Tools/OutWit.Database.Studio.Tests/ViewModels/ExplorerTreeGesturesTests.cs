@@ -167,8 +167,7 @@ public class ExplorerTreeGesturesTests
             Assert.That(explorer.SelectedNode, Is.Null, "and a search that found nothing moved nothing");
         });
 
-        foreach (var node in Walk(explorer.Nodes))
-            node.IsExpanded = true;
+        OpenTheFolders(explorer.Nodes);
 
         Assert.Multiple(() =>
         {
@@ -292,6 +291,24 @@ public class ExplorerTreeGesturesTests
         Assert.That(node, Is.Not.Null, $"{type} {name} is not in the tree.");
 
         return node!;
+    }
+
+    /// <summary>
+    /// Opens the connection and its folders, and leaves a table closed.
+    /// </summary>
+    /// <remarks>
+    /// Opening a table asks the database for its columns, and they arrive on another thread after the
+    /// setter has returned: a test that opens everything walks a tree that is still changing.
+    /// </remarks>
+    private static void OpenTheFolders(IEnumerable<DatabaseNode> roots)
+    {
+        foreach (var root in roots)
+        {
+            root.IsExpanded = true;
+
+            foreach (var folder in root.Children)
+                folder.IsExpanded = true;
+        }
     }
 
     private static IEnumerable<DatabaseNode> Walk(IEnumerable<DatabaseNode> nodes)
