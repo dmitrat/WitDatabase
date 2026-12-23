@@ -133,8 +133,7 @@ namespace OutWit.Database.Core.Managers
             {
                 var pageData = firstCachedPage.ReadOnlyData;
             
-                if (pageData[0] != OVERFLOW_PAGE_TYPE)
-                    throw new InvalidDataException($"Page {firstPage} is not an overflow page");
+                ThrowIfNotOverflowPage(pageData, firstPage);
             
                 totalLength = BinaryPrimitives.ReadInt32LittleEndian(pageData[10..]);
                 
@@ -143,6 +142,7 @@ namespace OutWit.Database.Core.Managers
             
                 nextPage = BinaryPrimitives.ReadUInt32LittleEndian(pageData[2..]);
                 firstDataLen = BinaryPrimitives.ReadInt32LittleEndian(pageData[6..]);
+                ThrowIfNotDataLength(firstDataLen, totalLength, firstPage);
                 
                 pageData.Slice(OVERFLOW_HEADER_SIZE, firstDataLen).CopyTo(destination);
             }
@@ -161,8 +161,11 @@ namespace OutWit.Database.Core.Managers
                 {
                     var pageData = cachedPage.ReadOnlyData;
                 
+                    ThrowIfNotOverflowPage(pageData, currentPage);
+                
                     nextPage = BinaryPrimitives.ReadUInt32LittleEndian(pageData[2..]);
                     int dataLen = BinaryPrimitives.ReadInt32LittleEndian(pageData[6..]);
+                    ThrowIfNotDataLength(dataLen, totalLength - offset, currentPage);
                 
                     pageData.Slice(OVERFLOW_HEADER_SIZE, dataLen).CopyTo(destination[offset..]);
                 
@@ -207,6 +210,8 @@ namespace OutWit.Database.Core.Managers
         
             while (currentPage != 0)
             {
+                ThrowIfChainHasNoEnd(count, firstPage);
+
                 if (count >= stackBuffer.Length)
                 {
                     // Switch to heap
@@ -236,6 +241,7 @@ namespace OutWit.Database.Core.Managers
                 var cachedPage = m_pageManager.GetPage(pinnedPage);
                 try
                 {
+                    ThrowIfNotOverflowPage(cachedPage.ReadOnlyData, pinnedPage);
                     currentPage = BinaryPrimitives.ReadUInt32LittleEndian(cachedPage.ReadOnlyData[2..]);
                 }
                 finally
@@ -263,8 +269,7 @@ namespace OutWit.Database.Core.Managers
             {
                 var pageData = cachedPage.ReadOnlyData;
             
-                if (pageData[0] != OVERFLOW_PAGE_TYPE)
-                    throw new InvalidDataException($"Page {firstPage} is not an overflow page");
+                ThrowIfNotOverflowPage(pageData, firstPage);
             
                 int totalLength = BinaryPrimitives.ReadInt32LittleEndian(pageData[10..]);
                 int pageCount = (totalLength + DataSizePerPage - 1) / DataSizePerPage;
@@ -289,8 +294,7 @@ namespace OutWit.Database.Core.Managers
             {
                 var pageData = cachedPage.ReadOnlyData;
                 
-                if (pageData[0] != OVERFLOW_PAGE_TYPE)
-                    throw new InvalidDataException($"Page {firstPage} is not an overflow page");
+                ThrowIfNotOverflowPage(pageData, firstPage);
                 
                 return BinaryPrimitives.ReadInt32LittleEndian(pageData[10..]);
             }
@@ -342,8 +346,7 @@ namespace OutWit.Database.Core.Managers
             {
                 var pageData = firstCachedPage.ReadOnlyData;
                 
-                if (pageData[0] != OVERFLOW_PAGE_TYPE)
-                    throw new InvalidDataException($"Page {firstPage} is not an overflow page");
+                ThrowIfNotOverflowPage(pageData, firstPage);
                 
                 totalLength = BinaryPrimitives.ReadInt32LittleEndian(pageData[10..]);
                 
@@ -352,6 +355,7 @@ namespace OutWit.Database.Core.Managers
                 
                 nextPage = BinaryPrimitives.ReadUInt32LittleEndian(pageData[2..]);
                 firstDataLen = BinaryPrimitives.ReadInt32LittleEndian(pageData[6..]);
+                ThrowIfNotDataLength(firstDataLen, totalLength, firstPage);
                 
                 pageData.Slice(OVERFLOW_HEADER_SIZE, firstDataLen).CopyTo(destination.Span);
             }
@@ -372,8 +376,11 @@ namespace OutWit.Database.Core.Managers
                 {
                     var pageData = cachedPage.ReadOnlyData;
                     
+                    ThrowIfNotOverflowPage(pageData, currentPage);
+                    
                     nextPage = BinaryPrimitives.ReadUInt32LittleEndian(pageData[2..]);
                     int dataLen = BinaryPrimitives.ReadInt32LittleEndian(pageData[6..]);
+                    ThrowIfNotDataLength(dataLen, totalLength - offset, currentPage);
                     
                     pageData.Slice(OVERFLOW_HEADER_SIZE, dataLen).CopyTo(destination.Span[offset..]);
                     
@@ -405,8 +412,7 @@ namespace OutWit.Database.Core.Managers
             {
                 var pageData = cachedPage.ReadOnlyData;
                 
-                if (pageData[0] != OVERFLOW_PAGE_TYPE)
-                    throw new InvalidDataException($"Page {firstPage} is not an overflow page");
+                ThrowIfNotOverflowPage(pageData, firstPage);
                 
                 int totalLength = BinaryPrimitives.ReadInt32LittleEndian(pageData[10..]);
                 int pageCount = (totalLength + DataSizePerPage - 1) / DataSizePerPage;
@@ -497,12 +503,14 @@ namespace OutWit.Database.Core.Managers
             while (currentPage != 0)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                ThrowIfChainHasNoEnd(pageNumbers.Count, firstPage);
                 
                 pageNumbers.Add(currentPage);
                 
                 var cachedPage = await m_pageManager.GetPageAsync(currentPage, cancellationToken).ConfigureAwait(false);
                 try
                 {
+                    ThrowIfNotOverflowPage(cachedPage.ReadOnlyData, currentPage);
                     currentPage = BinaryPrimitives.ReadUInt32LittleEndian(cachedPage.ReadOnlyData[2..]);
                 }
                 finally
@@ -522,6 +530,34 @@ namespace OutWit.Database.Core.Managers
         #endregion
 
         #region Tools
+
+        /// <summary>
+        /// Every page of a chain is checked and not only the first: a link that leads to a page of another
+        /// kind would hand its bytes to the caller as part of a value.
+        /// </summary>
+        private static void ThrowIfNotOverflowPage(ReadOnlySpan<byte> pageData, uint pageNumber)
+        {
+            if (pageData[0] != OVERFLOW_PAGE_TYPE)
+                throw new InvalidDataException($"Page {pageNumber} is not an overflow page");
+        }
+
+        /// <summary>
+        /// A page that carries nothing would let a chain that leads back to itself be read for ever.
+        /// </summary>
+        private void ThrowIfNotDataLength(int length, int remaining, uint pageNumber)
+        {
+            if (length <= 0 || length > DataSizePerPage || length > remaining)
+                throw new InvalidDataException($"Overflow page {pageNumber} holds a data length of {length}, which it cannot have");
+        }
+
+        /// <summary>
+        /// A chain cannot have more pages than the database, so one that does leads back to itself.
+        /// </summary>
+        private void ThrowIfChainHasNoEnd(int pages, uint firstPage)
+        {
+            if (pages > m_pageManager.TotalPageCount)
+                throw new InvalidDataException($"The overflow chain that begins at page {firstPage} has no end");
+        }
 
         private void ThrowIfDisposed()
         {

@@ -601,5 +601,82 @@ namespace OutWit.Database.Core.Tests.Managers
         }
 
         #endregion
+
+        #region Damaged Chain Tests
+
+        /// <summary>
+        /// A chain that leads back to itself was followed for ever, and freeing it collected page numbers
+        /// until the memory was gone.
+        /// </summary>
+        [Test]
+        [CancelAfter(20_000)]
+        public void AChainThatLeadsBackToItselfIsReportedTest()
+        {
+            using var storage = new StorageMemory();
+            using var pageManager = new PageManager(storage, 100);
+            using var overflow = new PageManagerOverflow(pageManager);
+
+            var first = overflow.StoreOverflow(new byte[20_000]);
+            SetNextPage(pageManager, NextPage(pageManager, first), first);
+
+            Assert.Multiple(() =>
+            {
+                Assert.Throws<InvalidDataException>(() => overflow.FreeOverflow(first));
+                Assert.ThrowsAsync<InvalidDataException>(async () => await overflow.FreeOverflowAsync(first));
+                Assert.Throws<InvalidDataException>(() => overflow.ReadOverflow(first));
+            });
+        }
+
+        /// <summary>
+        /// Only the first page of a chain was checked, so a link to a page of another kind gave the caller
+        /// the bytes of that page as part of the value.
+        /// </summary>
+        [Test]
+        public void AChainThatLeadsToAPageOfAnotherKindIsReportedTest()
+        {
+            using var storage = new StorageMemory();
+            using var pageManager = new PageManager(storage, 100);
+            using var overflow = new PageManagerOverflow(pageManager);
+
+            var first = overflow.StoreOverflow(new byte[20_000]);
+            var (other, _) = pageManager.AllocatePage(PageType.Leaf);
+            SetNextPage(pageManager, first, other);
+
+            Assert.Multiple(() =>
+            {
+                Assert.Throws<InvalidDataException>(() => overflow.ReadOverflow(first));
+                Assert.ThrowsAsync<InvalidDataException>(async () => await overflow.ReadOverflowAsync(first, new byte[20_000]));
+                Assert.Throws<InvalidDataException>(() => overflow.FreeOverflow(first));
+            });
+        }
+
+        private static uint NextPage(PageManager pageManager, uint page)
+        {
+            var cached = pageManager.GetPage(page);
+            try
+            {
+                return System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(cached.ReadOnlyData[2..]);
+            }
+            finally
+            {
+                pageManager.ReleasePage(page);
+            }
+        }
+
+        private static void SetNextPage(PageManager pageManager, uint page, uint next)
+        {
+            var cached = pageManager.GetPage(page);
+            try
+            {
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(cached.Data[2..], next);
+                cached.MarkDirty();
+            }
+            finally
+            {
+                pageManager.ReleasePage(page);
+            }
+        }
+
+        #endregion
     }
 }
