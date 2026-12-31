@@ -53,7 +53,7 @@ public sealed class SecondaryIndexIndexedDb : ISecondaryIndex
         m_ownsInterop = ownsInterop;
         m_comparer = ByteArrayComparer.Default;
         
-        // Load count synchronously on creation (acceptable in WASM single-threaded)
+        // Load count synchronously on creation
         m_count = m_interop.CountAsync().AsTask().GetAwaiter().GetResult();
     }
 

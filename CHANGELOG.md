@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### IndexedDB: a database of indexes opens again on the next visit
+
+`IndexedDbIndexInterop` could not open its database once the page had been loaded anew: the script asked for
+version 1, and the first index had already made it version 2. It asks the database for its version now. The
+same change cures what followed from guessing it:
+
+- Several indexes opened at once in a new database hung.
+- Another tab could neither open the database nor add an index to it. A connection gives way now when somebody
+  else adds an index, and the next call opens a new one.
+- Adding an index cut off a write to another one that had just begun.
+
+**The documentation says what works in the browser.** Tried in Chrome: secondary indexes made by
+`SecondaryIndexFactoryIndexedDb`, MVCC once the data outgrows one page, and encryption do not work with
+IndexedDB, and the READMEs promised all three. Their examples called `Build()`, which IndexedDB refuses; they
+call `BuildAsync()` now.
+
 ### The providers do what ADO.NET and Entity Framework promise
 
 Eight places where the code did not do what its contract says, found by a mutation study of the providers.

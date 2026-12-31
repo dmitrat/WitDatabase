@@ -8,9 +8,10 @@ namespace OutWit.Database.Core.IndexedDb.Indexes;
 /// Each index gets its own object store within the same IndexedDB database.
 /// </summary>
 /// <remarks>
-/// This factory is designed for Blazor WebAssembly applications where
-/// IndexedDB is the only persistent storage option. Each index uses a
-/// separate object store, allowing efficient key-value operations.
+/// Each index uses a separate object store. <b>It does not work in the browser yet:</b> the interface of an
+/// index is synchronous, and the runtime of WebAssembly cannot wait, so <see cref="CreateIndex"/> throws
+/// <see cref="PlatformNotSupportedException"/> there. <see cref="IndexedDbIndexInterop"/> is asynchronous
+/// and works.
 /// </remarks>
 public sealed class SecondaryIndexFactoryIndexedDb : ISecondaryIndexFactory
 {
@@ -73,7 +74,7 @@ public sealed class SecondaryIndexFactoryIndexedDb : ISecondaryIndexFactory
         
         var interop = new IndexedDbIndexInterop(m_jsRuntime, m_databaseName, storeName);
         
-        // Initialize the store (sync via async bridge - acceptable in WASM)
+        // Initialize the store
         interop.OpenAsync().AsTask().GetAwaiter().GetResult();
         
         return new SecondaryIndexIndexedDb(name, interop, isUnique, ownsInterop: true);
