@@ -120,7 +120,7 @@ Add the JavaScript files to your `index.html`:
 
 ## Not in the Browser Yet
 
-Three features do not work with IndexedDB yet:
+Three features do not work with IndexedDB yet. The causes are in [KnownIssues.md](https://github.com/dmitrat/WitDatabase/blob/main/Docs/KnownIssues.md), entry 28:
 
 | Feature | What happens |
 |---------|--------------|

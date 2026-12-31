@@ -16,7 +16,7 @@ same change cures what followed from guessing it:
 **The documentation says what works in the browser.** Tried in Chrome: secondary indexes made by
 `SecondaryIndexFactoryIndexedDb`, MVCC once the data outgrows one page, and encryption do not work with
 IndexedDB, and the READMEs promised all three. Their examples called `Build()`, which IndexedDB refuses; they
-call `BuildAsync()` now.
+call `BuildAsync()` now. The causes are in `Docs/KnownIssues.md`, entry 28.
 
 ### The providers do what ADO.NET and Entity Framework promise
 
