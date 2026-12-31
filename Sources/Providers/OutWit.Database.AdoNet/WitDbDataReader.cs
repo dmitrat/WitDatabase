@@ -16,6 +16,7 @@ public sealed class WitDbDataReader : DbDataReader
     private WitSqlResult? m_result;
     private readonly WitDbConnection m_connection;
     private readonly CommandBehavior m_behavior;
+    private readonly int m_recordsAffected;
     private bool m_isClosed;
     private WitSqlRow m_currentRow;
     private bool m_hasRead;
@@ -35,6 +36,10 @@ public sealed class WitDbDataReader : DbDataReader
         m_result = result;
         m_connection = connection;
         m_behavior = behavior;
+
+        // Taken now, because it is asked for after Close: a DbDataAdapter does, to notice a row that
+        // somebody else has changed.
+        m_recordsAffected = result.IsQuery ? -1 : result.RowsAffected;
     }
 
     #endregion
@@ -141,7 +146,7 @@ public sealed class WitDbDataReader : DbDataReader
             }
         }
 
-        throw new ArgumentException($"Column '{name}' not found.", nameof(name));
+        throw new IndexOutOfRangeException($"Column '{name}' not found.");
     }
 
     /// <inheritdoc/>
@@ -254,9 +259,8 @@ public sealed class WitDbDataReader : DbDataReader
         if (buffer == null)
             return bytes.Length;
 
-        var available = bytes.Length - (int)dataOffset;
-        var toCopy = Math.Min(available, length);
-        
+        var toCopy = CountToCopy(bytes.Length, dataOffset, length);
+
         if (toCopy > 0)
         {
             Array.Copy(bytes, (int)dataOffset, buffer, bufferOffset, toCopy);
@@ -285,9 +289,8 @@ public sealed class WitDbDataReader : DbDataReader
         if (buffer == null)
             return str.Length;
 
-        var available = str.Length - (int)dataOffset;
-        var toCopy = Math.Min(available, length);
-        
+        var toCopy = CountToCopy(str.Length, dataOffset, length);
+
         if (toCopy > 0)
         {
             str.CopyTo((int)dataOffset, buffer, bufferOffset, toCopy);
@@ -573,6 +576,14 @@ public sealed class WitDbDataReader : DbDataReader
             throw new InvalidOperationException("No data available. Call Read() first.");
     }
 
+    /// <summary>
+    /// How much of a value there is to copy from the given offset on: nothing once the offset is past the end.
+    /// </summary>
+    private static int CountToCopy(int total, long offset, int length)
+    {
+        return (int)Math.Max(0, Math.Min(total - offset, length));
+    }
+
     private void ValidateOrdinal(int ordinal)
     {
         if (m_result == null || ordinal < 0 || ordinal >= m_result.Columns.Count)
@@ -638,7 +649,11 @@ public sealed class WitDbDataReader : DbDataReader
     public override bool IsClosed => m_isClosed;
 
     /// <inheritdoc/>
-    public override int RecordsAffected => m_result?.RowsAffected ?? -1;
+    /// <remarks>
+    /// -1 for a statement that only reads. The value stays after the reader is closed. When the command
+    /// holds several statements, this is the count of the last one.
+    /// </remarks>
+    public override int RecordsAffected => m_recordsAffected;
 
     /// <inheritdoc/>
     public override int Depth => 0;

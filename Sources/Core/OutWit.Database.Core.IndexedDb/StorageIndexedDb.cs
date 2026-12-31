@@ -343,14 +343,7 @@ public sealed class StorageIndexedDb : IStorage, IAsyncOnlyStorage, IAsyncInitia
 
         if (m_ownsInterop)
         {
-            try
-            {
-                m_interop.DisposeAsync().AsTask().GetAwaiter().GetResult();
-            }
-            catch
-            {
-                // Best effort disposal
-            }
+            m_interop.Dispose();
         }
     }
 

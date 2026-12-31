@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using OutWit.Database.AdoNet;
@@ -133,13 +134,14 @@ public sealed class WitDatabaseCreator : RelationalDatabaseCreator
     /// <inheritdoc/>
     public override void Delete()
     {
-        // Close any open connections first
-        m_connection.Close();
-
         if (IsInMemory())
         {
+            DeleteInMemory();
             return;
         }
+
+        // Close any open connections first
+        m_connection.Close();
 
         // Deletes the index directory and the journal as well as the data file. Removing only the
         // data file left the indexes on disk, so a database recreated at the same path inherited
@@ -150,12 +152,13 @@ public sealed class WitDatabaseCreator : RelationalDatabaseCreator
     /// <inheritdoc/>
     public override async Task DeleteAsync(CancellationToken cancellationToken = default)
     {
-        await m_connection.CloseAsync().ConfigureAwait(false);
-
         if (IsInMemory())
         {
+            await Task.Run(DeleteInMemory, cancellationToken).ConfigureAwait(false);
             return;
         }
+
+        await m_connection.CloseAsync().ConfigureAwait(false);
 
         var dataSource = GetDataSource();
         await Task.Run(() => DatabaseFiles.Delete(dataSource), cancellationToken).ConfigureAwait(false);
@@ -164,6 +167,34 @@ public sealed class WitDatabaseCreator : RelationalDatabaseCreator
     #endregion
 
     #region Helpers
+
+    /// <summary>
+    /// Replaces the database in memory by an empty one.
+    /// </summary>
+    /// <remarks>
+    /// Such a database lives as long as its connection is open, so closing the connection is what deletes
+    /// it. The connection is opened again because whoever opened it counts on it: left closed, the next
+    /// database would vanish with every operation. A closed connection has no database to delete.
+    /// </remarks>
+    private void DeleteInMemory()
+    {
+        var connection = m_connection.DbConnection;
+        if (connection.State != ConnectionState.Open)
+        {
+            return;
+        }
+
+        connection.Close();
+
+        // Enlisted in an ambient transaction, the connection stays open until that transaction ends.
+        if (connection.State != ConnectionState.Closed)
+        {
+            throw new InvalidOperationException(
+                "The in-memory database cannot be deleted while its connection is enlisted in a transaction.");
+        }
+
+        connection.Open();
+    }
 
     private bool IsInMemory()
     {

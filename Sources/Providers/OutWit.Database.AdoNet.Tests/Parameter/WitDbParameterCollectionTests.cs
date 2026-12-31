@@ -293,7 +293,14 @@ public class WitDbParameterCollectionTests
     [Test]
     public void IndexerByNameThrowsForMissingParameterTest()
     {
-        Assert.Throws<ArgumentException>(() => _ = m_collection["@missing"]);
+        Assert.Throws<IndexOutOfRangeException>(() => _ = m_collection["@missing"]);
+    }
+
+    [Test]
+    public void SettingMissingParameterByNameThrowsTest()
+    {
+        Assert.Throws<IndexOutOfRangeException>(() => m_collection["@missing"] = new WitDbParameter("@missing", 1));
+        Assert.That(m_collection, Is.Empty);
     }
 
     #endregion

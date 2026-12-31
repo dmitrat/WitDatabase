@@ -6,7 +6,7 @@ namespace OutWit.Database.Core.IndexedDb.Indexes;
 /// Provides .NET wrapper for IndexedDB index operations.
 /// Supports key-value operations for secondary indexes.
 /// </summary>
-public sealed class IndexedDbIndexInterop : IAsyncDisposable
+public sealed class IndexedDbIndexInterop : IDisposable, IAsyncDisposable
 {
     #region Constants
 
@@ -68,7 +68,12 @@ public sealed class IndexedDbIndexInterop : IAsyncDisposable
     public async ValueTask CloseAsync(CancellationToken cancellationToken = default)
     {
         if (m_disposed) return;
-        
+
+        await CloseConnectionAsync(cancellationToken);
+    }
+
+    private async ValueTask CloseConnectionAsync(CancellationToken cancellationToken)
+    {
         try
         {
             await m_jsRuntime.InvokeVoidAsync(
@@ -79,6 +84,21 @@ public sealed class IndexedDbIndexInterop : IAsyncDisposable
         catch (JSDisconnectedException)
         {
             // Blazor circuit is disconnected, ignore
+        }
+    }
+
+    /// <summary>
+    /// Closes the connection for a caller that is being disposed, where nothing can be done about a failure.
+    /// </summary>
+    private async Task CloseConnectionQuietlyAsync()
+    {
+        try
+        {
+            await CloseConnectionAsync(CancellationToken.None);
+        }
+        catch
+        {
+            // Best effort: the script may never have been loaded, or JavaScript cannot be called now
         }
     }
 
@@ -265,6 +285,24 @@ public sealed class IndexedDbIndexInterop : IAsyncDisposable
 
     #endregion
 
+    #region IDisposable
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Asks the browser to close the connection and does not wait for the answer: the answer comes on
+    /// the thread this would block. Use <see cref="DisposeAsync"/> to know the connection is closed.
+    /// The connection is shared by all indexes of the database; the next call of another one opens it again.
+    /// </remarks>
+    public void Dispose()
+    {
+        if (m_disposed) return;
+        m_disposed = true;
+
+        _ = CloseConnectionQuietlyAsync();
+    }
+
+    #endregion
+
     #region IAsyncDisposable
 
     /// <inheritdoc/>
@@ -273,7 +311,7 @@ public sealed class IndexedDbIndexInterop : IAsyncDisposable
         if (m_disposed) return;
         m_disposed = true;
 
-        await CloseAsync();
+        await CloseConnectionQuietlyAsync();
     }
 
     #endregion

@@ -422,7 +422,7 @@ public sealed class SecondaryIndexIndexedDb : ISecondaryIndex
 
         if (m_ownsInterop)
         {
-            m_interop.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            m_interop.Dispose();
         }
     }
 

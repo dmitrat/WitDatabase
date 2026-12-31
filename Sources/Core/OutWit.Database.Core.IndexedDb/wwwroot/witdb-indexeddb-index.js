@@ -108,12 +108,18 @@
     /**
      * Closes database connection.
      * @param {string} databaseName - Name of the database
+     * @returns {Promise<void>}
      */
-    function closeDatabase(databaseName) {
+    async function closeDatabase(databaseName) {
         const cached = connectionCache.get(databaseName);
         if (cached && cached.db) {
-            cached.db.close();
             connectionCache.delete(databaseName);
+
+            // The connection is shared by everything on this page that uses the database. A call that
+            // already holds it begins its transaction in the next microtask, so this waits for one: a
+            // closing connection finishes the transactions it has, but refuses to begin another.
+            await null;
+            cached.db.close();
         }
     }
 
