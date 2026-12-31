@@ -180,7 +180,7 @@ public class WitDbDataReaderTests
         cmd.CommandText = "SELECT Id FROM Test";
         using var reader = cmd.ExecuteReader();
 
-        Assert.Throws<ArgumentException>(() => reader.GetOrdinal("Unknown"));
+        Assert.Throws<IndexOutOfRangeException>(() => reader.GetOrdinal("Unknown"));
     }
 
     #endregion
@@ -541,8 +541,7 @@ public class WitDbDataReaderTests
         cmd.CommandText = "SELECT * FROM Test";
         using var reader = cmd.ExecuteReader();
 
-        // For SELECT, RecordsAffected is typically -1
-        Assert.That(reader.RecordsAffected, Is.EqualTo(-1).Or.GreaterThanOrEqualTo(0));
+        Assert.That(reader.RecordsAffected, Is.EqualTo(-1));
     }
 
     #endregion

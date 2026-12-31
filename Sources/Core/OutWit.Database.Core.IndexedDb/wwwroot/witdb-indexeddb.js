@@ -60,12 +60,18 @@
     /**
      * Closes an IndexedDB database connection.
      * @param {string} databaseName - Name of the database
+     * @returns {Promise<void>}
      */
-    function closeDatabase(databaseName) {
+    async function closeDatabase(databaseName) {
         const cached = connectionCache.get(databaseName);
         if (cached && cached.db) {
-            cached.db.close();
             connectionCache.delete(databaseName);
+
+            // The connection is shared by everything on this page that uses the database. A call that
+            // already holds it begins its transaction in the next microtask, so this waits for one: a
+            // closing connection finishes the transactions it has, but refuses to begin another.
+            await null;
+            cached.db.close();
         }
     }
 
@@ -264,7 +270,7 @@
      */
     async function deleteDatabase(databaseName) {
         // Close connection first
-        closeDatabase(databaseName);
+        await closeDatabase(databaseName);
 
         return new Promise((resolve, reject) => {
             const request = indexedDB.deleteDatabase(databaseName);
@@ -326,7 +332,6 @@
      * @returns {Promise<void>}
      */
     async function truncatePages(databaseName, newPageCount) {
-        const db = await openDatabase(databaseName);
         const currentCount = await getPageCount(databaseName);
 
         if (newPageCount >= currentCount) {
@@ -334,6 +339,8 @@
             await setPageCount(databaseName, newPageCount);
             return;
         }
+
+        const db = await openDatabase(databaseName);
 
         return new Promise((resolve, reject) => {
             const transaction = db.transaction([PAGES_STORE, METADATA_STORE], 'readwrite');

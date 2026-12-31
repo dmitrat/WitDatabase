@@ -187,7 +187,7 @@ public sealed class WitDbParameterCollection : DbParameterCollection
     {
         var index = IndexOf(parameterName);
         if (index < 0)
-            throw new ArgumentException($"Parameter '{parameterName}' not found.", nameof(parameterName));
+            throw new IndexOutOfRangeException($"Parameter '{parameterName}' not found.");
         return m_parameters[index];
     }
 
@@ -202,7 +202,7 @@ public sealed class WitDbParameterCollection : DbParameterCollection
     {
         var index = IndexOf(parameterName);
         if (index < 0)
-            throw new ArgumentException($"Parameter '{parameterName}' not found.", nameof(parameterName));
+            throw new IndexOutOfRangeException($"Parameter '{parameterName}' not found.");
         m_parameters[index] = CastToWitDbParameter(value);
     }
 

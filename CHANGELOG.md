@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+### The providers do what ADO.NET and Entity Framework promise
+
+Eight places where the code did not do what its contract says, found by a mutation study of the providers.
+
+- **`EnsureDeleted` deletes a database in memory.** It answered `true` and left every row in place, so
+  `EnsureDeleted` and `EnsureCreated` at the start of a test cleared nothing. The connection stays open and
+  holds an empty database now. Inside an ambient transaction, where the connection cannot be closed, it
+  throws `InvalidOperationException`.
+- **`RecordsAffected` of a reader is -1 for a statement that only reads,** where it was 0, and **it keeps its
+  value after `Close`,** where it became -1. `DbDataAdapter` asks for it after closing the reader when the
+  `UpdateCommand` has `UpdatedRowSource.Both` or `FirstReturnedRecord`, so with these `Update` said nothing
+  when somebody else had deleted the row. It throws `DBConcurrencyException` now, as it did with `None`,
+  the default here.
+- **`GetBytes` and `GetChars` return 0 from the end of the value on.** They returned a negative count, so a
+  loop that reads until it gets 0 went on. An offset above `int.MaxValue` started again from the beginning.
+- **A name that is not there throws `IndexOutOfRangeException`,** from `GetOrdinal`, `reader["name"]` and
+  `Parameters["name"]`. It was `ArgumentException`. **Code that catches `ArgumentException` here has to
+  change.**
+- **Disposing an IndexedDB database closes it in the browser.** `IndexedDbInterop` and `IndexedDbIndexInterop`
+  marked themselves disposed first, and closing returns at once for one that is, so the connection stayed
+  open for the life of the page and another tab could neither upgrade nor delete the database. The
+  connection is shared by everything on the page that uses the database, so calls already under way get to
+  begin before it closes. `IndexedDbIndexInterop` has `Dispose` beside `DisposeAsync`; `Dispose` does not
+  wait for the browser.
+
+New: `WitSqlResult.IsQuery` says whether a statement only read.
+
 ### Tests answer by what the engine does, not by the speed of the machine
 
 **No behaviour changes; only tests do.** Ten tests and one fixture could fail with nothing wrong in the

@@ -58,7 +58,12 @@ public sealed class IndexedDbInterop : IDisposable, IAsyncDisposable
     public async ValueTask CloseAsync(CancellationToken cancellationToken = default)
     {
         if (m_disposed) return;
-        
+
+        await CloseConnectionAsync(cancellationToken);
+    }
+
+    private async ValueTask CloseConnectionAsync(CancellationToken cancellationToken)
+    {
         try
         {
             await m_jsRuntime.InvokeVoidAsync($"{JS_NAMESPACE}.close", cancellationToken, m_databaseName);
@@ -66,6 +71,21 @@ public sealed class IndexedDbInterop : IDisposable, IAsyncDisposable
         catch (JSDisconnectedException)
         {
             // Blazor circuit disconnected - ignore
+        }
+    }
+
+    /// <summary>
+    /// Closes the connection for a caller that is being disposed, where nothing can be done about a failure.
+    /// </summary>
+    private async Task CloseConnectionQuietlyAsync()
+    {
+        try
+        {
+            await CloseConnectionAsync(CancellationToken.None);
+        }
+        catch
+        {
+            // Best effort: the script may never have been loaded, or JavaScript cannot be called now
         }
     }
 
@@ -247,19 +267,16 @@ public sealed class IndexedDbInterop : IDisposable, IAsyncDisposable
     #region IDisposable
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Asks the browser to close the connection and does not wait for the answer: the answer comes on
+    /// the thread this would block. Use <see cref="DisposeAsync"/> to know the connection is closed.
+    /// </remarks>
     public void Dispose()
     {
         if (m_disposed) return;
         m_disposed = true;
 
-        try
-        {
-            CloseAsync().AsTask().GetAwaiter().GetResult();
-        }
-        catch
-        {
-            // Best effort cleanup
-        }
+        _ = CloseConnectionQuietlyAsync();
     }
 
     #endregion
@@ -272,7 +289,7 @@ public sealed class IndexedDbInterop : IDisposable, IAsyncDisposable
         if (m_disposed) return;
         m_disposed = true;
 
-        await CloseAsync();
+        await CloseConnectionQuietlyAsync();
     }
 
     #endregion

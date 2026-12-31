@@ -43,6 +43,7 @@ public sealed class WitSqlResult : IDisposable
         m_iterator = iterator ?? throw new ArgumentNullException(nameof(iterator));
         Columns = iterator.Schema;
         HasRows = true;
+        IsQuery = true;
         m_onDispose = onDispose;
     }
 
@@ -56,6 +57,7 @@ public sealed class WitSqlResult : IDisposable
         Columns = columns;
         m_rowEnumerator = rows.GetEnumerator();
         HasRows = true;
+        IsQuery = true;
     }
 
     /// <summary>
@@ -199,6 +201,15 @@ public sealed class WitSqlResult : IDisposable
     /// True for SELECT queries, false for DML/DDL statements.
     /// </remarks>
     public bool HasRows { get; }
+
+    /// <summary>
+    /// Gets whether the statement only read (SELECT, EXPLAIN).
+    /// </summary>
+    /// <remarks>
+    /// Tells a SELECT from a DML statement with RETURNING that touched no row: both have rows to read
+    /// and a <see cref="RowsAffected"/> of 0.
+    /// </remarks>
+    public bool IsQuery { get; }
 
     /// <summary>
     /// Gets the current row after calling <see cref="Read"/>.
