@@ -44,14 +44,12 @@ Add the JavaScript files to your `index.html`:
 
     protected override async Task OnInitializedAsync()
     {
-        _db = new WitDatabaseBuilder()
+        // BuildAsync, not Build: the browser answers only asynchronously
+        _db = await new WitDatabaseBuilder()
             .WithIndexedDbStorage("MyAppDatabase", JSRuntime)
             .WithBTree()
             .WithTransactions()
-            .Build();
-        
-        // Initialize storage (opens IndexedDB)
-        await (_db.Store as StorageIndexedDb)?.InitializeAsync()!;
+            .BuildAsync();
     }
 
     private async Task SaveData()
@@ -84,28 +82,6 @@ Add the JavaScript files to your `index.html`:
 }
 ```
 
-### With Encryption
-
-```csharp
-var db = new WitDatabaseBuilder()
-    .WithIndexedDbStorage("SecureDatabase", JSRuntime)
-    .WithBTree()
-    .WithEncryption("user-password")  // AES-GCM encryption
-    .WithTransactions()
-    .Build();
-```
-
-### With MVCC
-
-```csharp
-var db = new WitDatabaseBuilder()
-    .WithIndexedDbStorage("MvccDatabase", JSRuntime)
-    .WithBTree()
-    .WithMvcc()
-    .WithDefaultIsolationLevel(IsolationLevel.Snapshot)
-    .Build();
-```
-
 ---
 
 ## Compatibility
@@ -124,10 +100,10 @@ var db = new WitDatabaseBuilder()
 |---------|-----------|-------|
 | Basic CRUD | Yes | Full support |
 | Transactions | Yes | Via TransactionalStore |
-| MVCC | Yes | All isolation levels |
+| MVCC | No | See [Not in the Browser Yet](#not-in-the-browser-yet) |
 | Savepoints | Yes | Full support |
-| Encryption | Yes | AES-GCM, BouncyCastle |
-| Secondary Indexes | Yes | Full support via IndexedDB |
+| Encryption | No | See [Not in the Browser Yet](#not-in-the-browser-yet) |
+| Secondary Indexes | No | See [Not in the Browser Yet](#not-in-the-browser-yet) |
 | File Locking | No | Not applicable |
 | WAL/Journal | No | Single-file model |
 
@@ -142,49 +118,15 @@ var db = new WitDatabaseBuilder()
 
 ---
 
-## Secondary Indexes
+## Not in the Browser Yet
 
-Secondary indexes are automatically configured when using `WithIndexedDbStorage()`. Each index uses a separate object store within a dedicated IndexedDB database.
+Three features do not work with IndexedDB yet:
 
-### Automatic Configuration
-
-```csharp
-// Indexes are automatically configured
-var db = new WitDatabaseBuilder()
-    .WithIndexedDbStorage("MyDatabase", JSRuntime)
-    .WithBTree()
-    .Build();
-
-// Index factory is automatically set up for IndexedDB
-// Indexes will use "MyDatabase_indexes" database
-```
-
-### Custom Index Database
-
-```csharp
-var db = new WitDatabaseBuilder()
-    .WithIndexedDbStorage("MyDatabase", JSRuntime)
-    .WithIndexedDbIndexes(JSRuntime, "CustomIndexDb")  // Override default
-    .WithBTree()
-    .Build();
-```
-
-### Using Indexes
-
-```csharp
-// Create index manager
-var indexFactory = new SecondaryIndexFactoryIndexedDb(JSRuntime, "MyDatabase_indexes");
-var indexManager = new IndexManager(indexFactory);
-
-// Create a secondary index
-var emailIndex = indexManager.CreateIndex("idx_email", isUnique: true);
-
-// Add entries
-emailIndex.Add(emailBytes, primaryKeyBytes);
-
-// Find by index
-var primaryKeys = emailIndex.Find(emailBytes);
-```
+| Feature | What happens |
+|---------|--------------|
+| Secondary indexes | `SecondaryIndexFactoryIndexedDb.CreateIndex` throws `PlatformNotSupportedException`. For an index of your own use [`IndexedDbIndexInterop`](#indexeddbindexinterop) |
+| MVCC (`WithMvcc`) | Works while the data fits into one page, then a write throws `PlatformNotSupportedException`. Use `WithTransactions()` |
+| Encryption | `BuildAsync` throws `InvalidOperationException` with AES-GCM and with BouncyCastle |
 
 ---
 
@@ -193,13 +135,13 @@ var primaryKeys = emailIndex.Find(emailBytes);
 ### WitDatabaseBuilder Extensions
 
 ```csharp
-// Basic IndexedDB storage (auto-configures indexes)
+// Basic IndexedDB storage
 builder.WithIndexedDbStorage(string databaseName, IJSRuntime jsRuntime)
 
 // With custom page size
 builder.WithIndexedDbStorage(string databaseName, IJSRuntime jsRuntime, int pageSize)
 
-// Custom index database
+// Custom index database (not in the browser yet, see above)
 builder.WithIndexedDbIndexes(IJSRuntime jsRuntime, string indexDatabaseName)
 ```
 
@@ -223,6 +165,8 @@ storage.IsInitialized   // Whether storage is initialized
 ```
 
 ### SecondaryIndexFactoryIndexedDb
+
+Not in the browser yet, see [above](#not-in-the-browser-yet).
 
 ```csharp
 // Create index factory
@@ -249,6 +193,19 @@ var data = await interop.ReadPageAsync(0);
 await interop.CloseAsync();
 ```
 
+### IndexedDbIndexInterop
+
+Keys and values in an object store of their own, for an index you keep yourself (advanced usage). It is
+asynchronous throughout and works in the browser:
+
+```csharp
+await using var index = new IndexedDbIndexInterop(jsRuntime, "MyDatabase_indexes", "idx_email");
+
+await index.OpenAsync();
+await index.PutAsync(emailBytes, primaryKeyBytes);
+var primaryKey = await index.GetAsync(emailBytes);
+```
+
 ---
 
 ## Limitations
@@ -267,8 +224,8 @@ await interop.CloseAsync();
    - Check available quota with `navigator.storage.estimate()`
 
 4. **Sync Operations**
-   - Sync methods use async bridge internally
-   - Prefer async methods for better performance
+   - The browser cannot wait: a sync method throws `PlatformNotSupportedException` as soon as it needs IndexedDB
+   - Use `BuildAsync`, the `...Async` methods and `DisposeAsync`
 
 ---
 
@@ -279,14 +236,14 @@ await interop.CloseAsync();
 ```csharp
 try
 {
-    var db = new WitDatabaseBuilder()
+    var db = await new WitDatabaseBuilder()
         .WithIndexedDbStorage("MyDatabase", JSRuntime)
         .WithLsmTree()  // ERROR!
-        .Build();
+        .BuildAsync();
 }
 catch (InvalidOperationException ex)
 {
-    // "IndexedDB storage is not compatible with LSM-Tree engine..."
+    // "LSM-Tree uses directory-based storage and cannot use WithStorage()..."
 }
 ```
 
@@ -296,15 +253,17 @@ catch (InvalidOperationException ex)
 try
 {
     // First open with 4096
-    var db1 = new WitDatabaseBuilder()
+    var db1 = await new WitDatabaseBuilder()
         .WithIndexedDbStorage("MyDatabase", JSRuntime, pageSize: 4096)
-        .Build();
-    db1.Dispose();
+        .WithBTree()
+        .BuildAsync();
+    await db1.DisposeAsync();
     
     // Try to open with different page size
-    var db2 = new WitDatabaseBuilder()
+    var db2 = await new WitDatabaseBuilder()
         .WithIndexedDbStorage("MyDatabase", JSRuntime, pageSize: 8192)  // ERROR!
-        .Build();
+        .WithBTree()
+        .BuildAsync();
 }
 catch (InvalidOperationException ex)
 {
@@ -357,18 +316,18 @@ catch (JSException ex) when (ex.Message.Contains("quota"))
    // Preferred
    await db.PutAsync(key, value);
    
-   // Avoid when possible (uses sync bridge)
+   // Throws in the browser as soon as it needs IndexedDB
    db.Put(key, value);
    ```
 
 2. **Batch Operations**
    ```csharp
-   using var tx = db.BeginTransaction();
+   await using var tx = await db.BeginTransactionAsync();
    foreach (var item in items)
    {
-       tx.Put(item.Key, item.Value);
+       await tx.PutAsync(item.Key, item.Value);
    }
-   tx.Commit();
+   await tx.CommitAsync();
    ```
 
 3. **Appropriate Page Size**

@@ -520,14 +520,12 @@ Add JavaScript files to `index.html`:
     
     protected override async Task OnInitializedAsync()
     {
-        _db = new WitDatabaseBuilder()
+        // BuildAsync, not Build: the browser answers only asynchronously
+        _db = await new WitDatabaseBuilder()
             .WithIndexedDbStorage("MyAppDatabase", JSRuntime)
             .WithBTree()
             .WithTransactions()
-            .Build();
-        
-        // Initialize storage (opens IndexedDB)
-        await (_db.Store as StorageIndexedDb)?.InitializeAsync()!;
+            .BuildAsync();
     }
     
     private async Task SaveData()
@@ -540,26 +538,15 @@ Add JavaScript files to `index.html`:
 }
 ```
 
-### With Encryption in Browser
-
-```csharp
-var db = new WitDatabaseBuilder()
-    .WithIndexedDbStorage("SecureDatabase", JSRuntime)
-    .WithBTree()
-    .WithEncryption("user-password")  // AES-GCM works in browser
-    .WithTransactions()
-    .Build();
-```
-
 ### Browser Compatibility
 
 | Feature | Compatible | Notes |
 |---------|-----------|-------|
 | B+Tree | Yes | Full support |
 | LSM-Tree | No | Requires file system |
-| MVCC | Yes | All isolation levels |
-| Encryption | Yes | AES-GCM, BouncyCastle |
-| Secondary Indexes | Yes | Via IndexedDB |
+| MVCC | No | Not in the browser yet |
+| Encryption | No | Not in the browser yet |
+| Secondary Indexes | No | Not in the browser yet |
 | Transactions | Yes | Full support |
 
 See [OutWit.Database.Core.IndexedDb](../OutWit.Database.Core.IndexedDb/) for full documentation.

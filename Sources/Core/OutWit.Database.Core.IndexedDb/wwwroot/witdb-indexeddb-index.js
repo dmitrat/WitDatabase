@@ -8,18 +8,8 @@
 (() => {
     'use strict';
 
-    const DB_VERSION_BASE = 1;
-
-    // Connection and version cache
+    // Connection cache
     const connectionCache = new Map();
-    const storeVersions = new Map();
-
-    /**
-     * Gets the current version for a database (based on stores).
-     */
-    function getDbVersion(databaseName) {
-        return storeVersions.get(databaseName) || DB_VERSION_BASE;
-    }
 
     /**
      * Opens or creates an IndexedDB database with the specified store.
@@ -28,78 +18,70 @@
      * @returns {Promise<IDBDatabase>}
      */
     async function openDatabase(databaseName, storeName) {
-        // Check if we have an open connection with this store
-        const cacheKey = databaseName;
-        const cached = connectionCache.get(cacheKey);
-        
-        if (cached && cached.db && !cached.db.closed) {
-            // Check if store exists
+        const cached = connectionCache.get(databaseName);
+        if (cached && cached.db) {
             if (cached.db.objectStoreNames.contains(storeName)) {
                 return cached.db;
             }
-            // Need to upgrade to add new store
-            cached.db.close();
-            connectionCache.delete(cacheKey);
+            // A new store needs a new version, and that needs this connection closed
+            await closeDatabase(databaseName);
         }
 
-        // Get current version and increment if needed
-        let version = getDbVersion(databaseName);
-        
-        // Try to open with current version first
-        let db = await tryOpenDatabase(databaseName, version);
-        
-        // If store doesn't exist, upgrade
-        if (!db.objectStoreNames.contains(storeName)) {
+        // Only the database knows its version: stores were added on earlier visits and by other tabs
+        let db = await openConnection(databaseName);
+        while (!db.objectStoreNames.contains(storeName)) {
+            const version = db.version + 1;
             db.close();
-            version++;
-            storeVersions.set(databaseName, version);
-            db = await openWithUpgrade(databaseName, version, storeName);
+            db = await openConnection(databaseName, version, storeName);
         }
 
-        connectionCache.set(cacheKey, { db });
+        // Another call may have opened the database meanwhile; one connection is enough
+        const other = connectionCache.get(databaseName);
+        if (other && other.db.objectStoreNames.contains(storeName)) {
+            db.close();
+            return other.db;
+        }
+
+        connectionCache.set(databaseName, { db });
         return db;
     }
 
     /**
-     * Try to open database without upgrade.
+     * Opens a connection at the version the database has, or at a new version that adds a store.
+     * @param {string} databaseName - Name of the database
+     * @param {number} [version] - The new version
+     * @param {string} [storeName] - Name of the object store the new version adds
+     * @returns {Promise<IDBDatabase>}
      */
-    function tryOpenDatabase(databaseName, version) {
+    function openConnection(databaseName, version, storeName) {
         return new Promise((resolve, reject) => {
             const request = indexedDB.open(databaseName, version);
-            
-            request.onerror = () => {
-                reject(new Error(`Failed to open database '${databaseName}': ${request.error?.message}`));
-            };
-            
-            request.onsuccess = () => {
-                resolve(request.result);
-            };
-            
-            request.onupgradeneeded = () => {
-                // Just let it complete, we'll check stores after
-            };
-        });
-    }
 
-    /**
-     * Open database and ensure store exists.
-     */
-    function openWithUpgrade(databaseName, version, storeName) {
-        return new Promise((resolve, reject) => {
-            const request = indexedDB.open(databaseName, version);
-            
             request.onerror = () => {
+                if (request.error?.name === 'VersionError') {
+                    // Somebody else has added a store first: look again at what there is now
+                    resolve(openConnection(databaseName));
+                    return;
+                }
                 reject(new Error(`Failed to open database '${databaseName}': ${request.error?.message}`));
             };
-            
+
             request.onsuccess = () => {
-                resolve(request.result);
+                const db = request.result;
+                // Somebody else adds a store or deletes the database, and waits until this connection is
+                // closed. The next call opens a new one.
+                db.onversionchange = () => {
+                    if (connectionCache.get(databaseName)?.db === db) {
+                        connectionCache.delete(databaseName);
+                    }
+                    db.close();
+                };
+                resolve(db);
             };
-            
-            request.onupgradeneeded = (event) => {
-                const db = event.target.result;
-                if (!db.objectStoreNames.contains(storeName)) {
-                    db.createObjectStore(storeName);
+
+            request.onupgradeneeded = () => {
+                if (storeName && !request.result.objectStoreNames.contains(storeName)) {
+                    request.result.createObjectStore(storeName);
                 }
             };
         });

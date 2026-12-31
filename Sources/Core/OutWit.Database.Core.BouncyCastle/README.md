@@ -140,15 +140,7 @@ provider.ProviderKey // "chacha20-poly1305"
 
 ## Blazor WebAssembly Support
 
-ChaCha20-Poly1305 works well in Blazor WebAssembly where hardware AES acceleration is not available:
-
-```csharp
-var db = new WitDatabaseBuilder()
-    .WithIndexedDbStorage("MyDatabase", JSRuntime)
-    .WithBouncyCastleEncryption("password")
-    .WithBTree()
-    .Build();
-```
+Encryption cannot be used together with `WithIndexedDbStorage` yet: `BuildAsync` throws `InvalidOperationException`.
 
 ---
 
