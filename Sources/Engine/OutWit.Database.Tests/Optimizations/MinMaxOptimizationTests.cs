@@ -1,6 +1,7 @@
 using NUnit.Framework;
 using OutWit.Database.Core.Builder;
 using OutWit.Database.Engine;
+using OutWit.Database.Tests.Performance;
 
 namespace OutWit.Database.Tests.Optimizations;
 
@@ -319,40 +320,69 @@ public class MinMaxOptimizationTests
 
     #endregion
 
-    #region Performance Tests
+    #region Work Tests
 
+    /// <summary>
+    /// MIN and MAX of an indexed column are answered from the ends of the index, without the table.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This used to be a clock: 200 queries in less than a second. A busy machine can miss such a bound
+    /// with the index, and a fast one can meet it without. The pages say what is meant, on every
+    /// machine alike.
+    /// </para>
+    /// <para>
+    /// The second half is the control: the same question about a column without an index reads the
+    /// table, so the counter can see a scan.
+    /// </para>
+    /// </remarks>
     [Test]
-    [Category("Performance")]
-    public void MinMaxOptimization_IsFast_Test()
+    public void MinAndMaxOnIndexedColumn_DoNotReadTheTable_Test()
     {
-        CreateTableWithIndex();
-        
-        // Insert many rows
-        m_engine.Execute("BEGIN TRANSACTION");
-        for (int i = 0; i < 1000; i++)
-        {
-            m_engine.Execute($"INSERT INTO Products (Name, Price, Quantity) VALUES ('Product{i}', {i * 0.01}, {i})");
-        }
-        m_engine.Execute("COMMIT");
+        const int rows = 4000;
+        const int fewPages = 10;
 
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        
-        // Run MIN/MAX multiple times
-        for (int i = 0; i < 100; i++)
-        {
-            using var minResult = m_engine.Execute("SELECT MIN(Price) FROM Products");
-            minResult.Read();
-            
-            using var maxResult = m_engine.Execute("SELECT MAX(Price) FROM Products");
-            maxResult.Read();
-        }
+        using var database = new CountedDatabase();
+        var engine = database.Engine;
 
-        sw.Stop();
-        
-        // Should complete quickly with optimization (< 500ms for 200 queries)
-        Console.WriteLine($"MIN/MAX optimization: {sw.ElapsedMilliseconds}ms for 200 queries");
-        Assert.That(sw.ElapsedMilliseconds, Is.LessThan(1000), 
-            $"MIN/MAX optimization took {sw.ElapsedMilliseconds}ms, expected < 1000ms");
+        engine.Execute("CREATE TABLE Products (Id BIGINT PRIMARY KEY AUTOINCREMENT, Name VARCHAR(100), Price DOUBLE, Weight DOUBLE)");
+        engine.Execute("CREATE INDEX IX_Products_Price ON Products(Price)");
+
+        engine.Execute("BEGIN TRANSACTION");
+        for (var i = 0; i < rows; i++)
+        {
+            // As parameters: a number written into the text follows the machine's habits, and where the
+            // decimal mark is a comma the statement is no SQL any more.
+            engine.Execute(
+                "INSERT INTO Products (Name, Price, Weight) VALUES (@name, @price, @weight)",
+                new Dictionary<string, object?>
+                {
+                    { "@name", $"Product{i}" },
+                    { "@price", i * 0.01 },
+                    { "@weight", i * 0.01 }
+                });
+        }
+        engine.Execute("COMMIT");
+
+        foreach (var (function, expected) in new[] { ("MIN", 0.0), ("MAX", (rows - 1) * 0.01) })
+        {
+            var (indexed, plain) = (double.NaN, double.NaN);
+            var throughIndex = database.PagesReadBy(() => indexed = engine.ExecuteScalar($"SELECT {function}(Price) FROM Products").AsDouble());
+            var throughTable = database.PagesReadBy(() => plain = engine.ExecuteScalar($"SELECT {function}(Weight) FROM Products").AsDouble());
+
+            TestContext.Out.WriteLine($"{function}: indexed column {throughIndex}, plain column {throughTable} pages read");
+
+            Assert.That((indexed, plain), Is.EqualTo((expected, expected)));
+
+            Assert.That(throughIndex.Table, Is.Zero,
+                $"{function} of an indexed column read the table, so it was not answered from the index");
+
+            Assert.That(throughIndex.Indexes, Is.LessThan(fewPages),
+                $"{function} of an indexed column read more of the index than its end");
+
+            Assert.That(throughTable.Table, Is.GreaterThan(fewPages),
+                "a scan of the table read almost nothing, so this counter cannot see one and the case proves nothing");
+        }
     }
 
     #endregion

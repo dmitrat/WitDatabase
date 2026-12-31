@@ -1,6 +1,7 @@
 using NUnit.Framework;
 using OutWit.Database.Core.Builder;
 using OutWit.Database.Engine;
+using OutWit.Database.Tests.Performance;
 
 namespace OutWit.Database.Tests.Optimizations;
 
@@ -299,71 +300,45 @@ public class CountStarOptimizationTests
 
     #endregion
 
-    #region Performance Tests
+    #region Work Tests
 
+    /// <summary>
+    /// COUNT(*) without a condition is answered from what the engine keeps about the table, and does not
+    /// read the table for it.
+    /// </summary>
+    /// <remarks>
+    /// These were two clocks: less than 10 ms, and less than the same count with a condition. One pause
+    /// of the machine was enough for either, 18 ms was seen. The second half is the control: the count
+    /// with a condition reads the table, so the counter can see a scan.
+    /// </remarks>
     [Test]
-    [Category("Performance")]
-    public void CountStarOptimizationIsFastTest()
+    public void CountStarDoesNotReadTheTableTest()
     {
-        m_engine.Execute("CREATE TABLE BigTable (Id BIGINT PRIMARY KEY AUTOINCREMENT, Data VARCHAR(100))");
-        
-        const int rowCount = 10000;
-        m_engine.Execute("BEGIN TRANSACTION");
-        for (int i = 0; i < rowCount; i++)
-        {
-            m_engine.Execute($"INSERT INTO BigTable (Data) VALUES ('Row {i}')");
-        }
-        m_engine.Execute("COMMIT");
+        const int rows = 5000;
+        const int fewPages = 5;
 
-        // Optimized COUNT(*) should be nearly instant
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        var count = m_engine.ExecuteScalar("SELECT COUNT(*) FROM BigTable");
-        sw.Stop();
+        using var database = new CountedDatabase();
+        var engine = database.Engine;
 
-        Console.WriteLine($"COUNT(*) on {rowCount} rows:");
-        Console.WriteLine($"  Result: {count.AsInt64()}");
-        Console.WriteLine($"  Time: {sw.ElapsedMilliseconds} ms");
+        engine.Execute("CREATE TABLE BigTable (Id BIGINT PRIMARY KEY AUTOINCREMENT, Value INT, Data VARCHAR(100))");
+        engine.Execute("BEGIN TRANSACTION");
+        for (var i = 0; i < rows; i++)
+            engine.Execute($"INSERT INTO BigTable (Value, Data) VALUES ({i}, 'Row {i}')");
+        engine.Execute("COMMIT");
 
-        Assert.That(count.AsInt64(), Is.EqualTo(rowCount));
-        
-        // Optimized COUNT(*) should be < 1ms
-        Assert.That(sw.ElapsedMilliseconds, Is.LessThan(10), 
-            "Optimized COUNT(*) should be nearly instant");
-    }
+        var (kept, counted) = (0L, 0L);
+        var withoutCondition = database.PagesReadBy(() => kept = engine.ExecuteScalar("SELECT COUNT(*) FROM BigTable").AsInt64());
+        var withCondition = database.PagesReadBy(() => counted = engine.ExecuteScalar("SELECT COUNT(*) FROM BigTable WHERE Value >= 0").AsInt64());
 
-    [Test]
-    [Category("Performance")]
-    public void CountStarOptimizationVsFullScanTest()
-    {
-        m_engine.Execute("CREATE TABLE TestTable (Id BIGINT PRIMARY KEY AUTOINCREMENT, Value INT)");
-        
-        const int rowCount = 5000;
-        m_engine.Execute("BEGIN TRANSACTION");
-        for (int i = 0; i < rowCount; i++)
-        {
-            m_engine.Execute($"INSERT INTO TestTable (Value) VALUES ({i})");
-        }
-        m_engine.Execute("COMMIT");
+        TestContext.Out.WriteLine($"COUNT(*) of {rows} rows: {withoutCondition.Table} pages read, with a condition {withCondition.Table}");
 
-        // Optimized path: COUNT(*) without WHERE
-        var sw1 = System.Diagnostics.Stopwatch.StartNew();
-        var count1 = m_engine.ExecuteScalar("SELECT COUNT(*) FROM TestTable");
-        sw1.Stop();
+        Assert.That((kept, counted), Is.EqualTo(((long)rows, (long)rows)));
 
-        // Non-optimized path: COUNT(*) with WHERE (forces scan)
-        var sw2 = System.Diagnostics.Stopwatch.StartNew();
-        var count2 = m_engine.ExecuteScalar("SELECT COUNT(*) FROM TestTable WHERE Value >= 0");
-        sw2.Stop();
+        Assert.That(withoutCondition.Table, Is.LessThan(fewPages),
+            "COUNT(*) without a condition read the table");
 
-        Console.WriteLine($"Optimized COUNT(*): {sw1.ElapsedMilliseconds}ms");
-        Console.WriteLine($"Full scan COUNT(*): {sw2.ElapsedMilliseconds}ms");
-        Console.WriteLine($"Speedup: {(double)sw2.ElapsedMilliseconds / Math.Max(1, sw1.ElapsedMilliseconds):F1}x");
-
-        Assert.That(count1.AsInt64(), Is.EqualTo(rowCount));
-        Assert.That(count2.AsInt64(), Is.EqualTo(rowCount));
-        
-        // Optimized should be significantly faster
-        Assert.That(sw1.ElapsedMilliseconds, Is.LessThan(sw2.ElapsedMilliseconds));
+        Assert.That(withCondition.Table, Is.GreaterThan(fewPages * 10),
+            "a scan of the table read almost nothing, so this counter cannot see one and the case proves nothing");
     }
 
     #endregion

@@ -365,7 +365,7 @@ public class CombinationMatrixTests
     private static string Scan(WitDbConnection connection)
     {
         return Query(connection, "SELECT Id, Name, Amount FROM Matrix ORDER BY Id",
-            reader => $"{reader.GetInt64(0)}:{reader.GetString(1)}:{reader.GetDecimal(2):0.00}");
+            reader => FormattableString.Invariant($"{reader.GetInt64(0)}:{reader.GetString(1)}:{reader.GetDecimal(2):0.00}"));
     }
 
     private static string IndexLookup(WitDbConnection connection)
@@ -377,7 +377,7 @@ public class CombinationMatrixTests
     private static string Aggregate(WitDbConnection connection)
     {
         return Query(connection, "SELECT COUNT(*), SUM(Amount) FROM Matrix",
-            reader => $"{reader.GetInt64(0)}:{reader.GetDecimal(1):0.00}");
+            reader => FormattableString.Invariant($"{reader.GetInt64(0)}:{reader.GetDecimal(1):0.00}"));
     }
 
     private static string Query(WitDbConnection connection, string sql, Func<System.Data.Common.DbDataReader, string> row)

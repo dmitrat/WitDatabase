@@ -22,25 +22,31 @@ public class InsertPerformanceTests : PerformanceTestsBase
     [Test]
     public void SingleInsertMemoryTest()
     {
-        // Arrange
+        // Arrange. The first statement of a process pays for the parser's tables as well, so whether it
+        // was the first used to depend on the tests that ran before this one.
         CreateTestTable();
+        InsertRow(0);
 
         // Act
-        var allocatedBytes = MeasureAllocatedBytes(() =>
+        var allocatedBytes = MeasureAllocatedBytes(() => InsertRow(1));
+
+        TestContext.Out.WriteLine($"Single INSERT allocated {allocatedBytes:N0} bytes");
+
+        // Assert
+        Assert.That(allocatedBytes, Is.LessThan(MAX_BYTES_PER_INSERT * 2),
+            $"Single INSERT allocated {allocatedBytes:N0} bytes");
+
+        void InsertRow(int id)
         {
             m_engine.Execute(
                 "INSERT INTO T (Id, Name, Value) VALUES (@id, @name, @value)",
                 new Dictionary<string, object?>
                 {
-                    { "@id", 1 },
+                    { "@id", id },
                     { "@name", "Test" },
                     { "@value", 1.5 }
                 });
-        });
-
-        // Assert
-        Assert.That(allocatedBytes, Is.LessThan(MAX_BYTES_PER_INSERT * 2),
-            $"Single INSERT allocated {allocatedBytes:N0} bytes");
+        }
     }
 
     #endregion

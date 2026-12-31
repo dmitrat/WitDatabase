@@ -274,46 +274,48 @@ public class Level2_StoreTests
     #region Scaling Tests
 
     /// <summary>
-    /// Test to verify B-Tree insert scales appropriately (not O(n²)).
+    /// A put goes down to one leaf, however many keys the tree holds already.
     /// </summary>
+    /// <remarks>
+    /// This was a clock: 4,000 keys were to take less than 30 times as long as 500. The 500 take a
+    /// quarter of a millisecond, so one pause of the machine was enough, and 57 times was seen. The
+    /// cache is far smaller than the tree, so that a put which walked the tree would be seen reading it.
+    /// </remarks>
     [Test]
-    [Category("Performance")]
-    public void BTreeInsertScalingTest()
+    public void BTreePutReadsNoMoreInALargerTreeTest()
     {
-        var counts = new[] { 500, 1000, 2000, 4000 };
-        var times = new List<(int Count, double Ms)>();
+        const int keysBefore = 10_000;
+        const int puts = 500;
+        const int pagesToALeaf = 4;
 
-        foreach (var count in counts)
+        using var storage = new CountingStorage(new StorageMemory());
+        using var store = new StoreBTree(storage, cacheSize: 16, ownsStorage: false);
+
+        void Put(int first, int count)
         {
-            using var storage = new StorageMemory();
-            using var store = new StoreBTree(storage, cacheSize: 1000, ownsStorage: false);
-
-            var sw = Stopwatch.StartNew();
-            for (int i = 0; i < count; i++)
-            {
-                var key = BitConverter.GetBytes(i);
-                var value = new byte[100];
-                store.Put(key, value);
-            }
-            sw.Stop();
-
-            times.Add((count, sw.Elapsed.TotalMilliseconds));
+            for (var i = first; i < first + count; i++)
+                store.Put(BitConverter.GetBytes(i), new byte[100]);
         }
 
-        TestContext.Out.WriteLine("=== B-Tree Insert Scaling ===");
-        foreach (var (count, ms) in times)
-        {
-            TestContext.Out.WriteLine($"  {count,5} keys: {ms,8:F2} ms ({ms / count:F4} ms/key)");
-        }
+        Put(0, keysBefore);
 
-        // Check scaling: for O(n log n), 4000/500 = 8x data should take ~8-10x time
-        // For O(n²), it would take ~64x time
-        var ratio = times[3].Ms / times[0].Ms;
-        TestContext.Out.WriteLine($"  Scaling ratio (4000/500): {ratio:F2}x");
-        TestContext.Out.WriteLine($"    Expected for O(n log n): ~8-12x");
-        TestContext.Out.WriteLine($"    Expected for O(n²): ~64x");
+        storage.Reset();
+        Put(keysBefore, puts);
+        var read = storage.PagesRead;
 
-        Assert.That(ratio, Is.LessThan(30), "B-Tree insert should not show O(n²) scaling");
+        storage.Reset();
+        var found = store.Scan(null, null).Count();
+        var walk = storage.PagesRead;
+
+        TestContext.Out.WriteLine($"{puts} puts into {keysBefore} keys read {read} pages, one walk over the tree {walk}");
+
+        Assert.That(found, Is.EqualTo(keysBefore + puts));
+
+        Assert.That(walk, Is.GreaterThan(pagesToALeaf * 10),
+            "a walk over the whole tree read almost nothing, so this counter cannot see one and the case proves nothing");
+
+        Assert.That(read, Is.LessThan(puts * pagesToALeaf),
+            $"{puts} puts read {read} pages, more than it takes to go down to a leaf each time");
     }
 
     #endregion
