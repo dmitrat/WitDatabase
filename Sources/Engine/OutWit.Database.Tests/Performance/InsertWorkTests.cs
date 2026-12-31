@@ -129,6 +129,72 @@ public class InsertWorkTests
     }
 
     /// <summary>
+    /// The same of the other shapes a table can have: without a key, with a key the caller gives, and
+    /// with a second unique index on that key. The check of a unique column has to stay a look-up.
+    /// </summary>
+    /// <param name="table">The table.</param>
+    /// <param name="index">A second index on its key, or none.</param>
+    /// <remarks>
+    /// <para>
+    /// These were clocks too, in <c>Level3_ConstraintValidationTests</c>: 2,000 rows were to take less
+    /// than 8 or 12 times as long as 500. On a busy machine they took longer now and then, 8.1 to 9.9
+    /// times against 8 was seen, with nothing wrong in the engine.
+    /// </para>
+    /// <para>
+    /// The indexes are counted beside the table, because a check that walks the index instead of
+    /// looking into it grows just as well and never touches the table. What is asked of the clock no
+    /// longer is a cost that grows without reading a page; <c>CompareAllScenariosTest</c> still prints
+    /// the times.
+    /// </para>
+    /// </remarks>
+    [TestCase("CREATE TABLE T (Id INT, Value DOUBLE, Payload VARCHAR(200))", null)]
+    [TestCase("CREATE TABLE T (Id INT PRIMARY KEY, Value DOUBLE, Payload VARCHAR(200))", null)]
+    [TestCase("CREATE TABLE T (Id INT PRIMARY KEY, Value DOUBLE, Payload VARCHAR(200))", "CREATE UNIQUE INDEX IX_T_Id ON T (Id)")]
+    public void InsertReadsNoMoreIntoALargerTableTest(string table, string? index)
+    {
+        using var database = new CountedDatabase();
+        var rows = 0;
+
+        void Insert(int count)
+        {
+            for (var last = rows + count; rows < last; rows++)
+                database.Engine.Execute($"INSERT INTO T (Id, Value, Payload) VALUES ({rows}, {rows}.0, '{Payload}')");
+        }
+
+        database.Engine.Execute(table);
+        if (index != null)
+            database.Engine.Execute(index);
+
+        Insert(ROWS_BEFORE);
+        var read = database.PagesReadBy(() => Insert(MEASURED_ROWS));
+
+        // The control, and of the index as well where there is one: what one walk costs.
+        var walk = database.PagesReadBy(() => database.Engine.Query("SELECT Payload FROM T"));
+        var indexWalk = database.PagesReadBy(() => database.Engine.Query("SELECT Id FROM T WHERE Id >= 0 ORDER BY Id"));
+
+        TestContext.Out.WriteLine(
+            $"{MEASURED_ROWS} inserts into {ROWS_BEFORE} rows read {read}; one walk over the table {walk}, over its key {indexWalk} pages");
+
+        Assert.That(walk.Table, Is.GreaterThan(MEASURED_ROWS / 10),
+            "a walk over the whole table read almost nothing, so this counter cannot see one and the case proves nothing");
+
+        if (index != null)
+        {
+            Assert.That(indexWalk.Indexes, Is.GreaterThan(MEASURED_ROWS / 10),
+                "a walk over the whole index read almost nothing, so this counter cannot see one either");
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(read.Table, Is.LessThan(MEASURED_ROWS / 10),
+                $"{MEASURED_ROWS} inserts read {read.Table} pages of the table, so an insert is reading the table");
+
+            Assert.That(read.Indexes, Is.LessThan(MEASURED_ROWS / 10),
+                $"{MEASURED_ROWS} inserts read {read.Indexes} pages of the indexes, so an insert is walking an index");
+        });
+    }
+
+    /// <summary>
     /// Control: a full scan IS visible to the counter, so "the inserts read almost nothing" above is
     /// a statement about the inserts rather than about a cache that hides everything.
     /// </summary>
@@ -248,6 +314,12 @@ public class InsertWorkTests
     /// page is far outside anything the tree's shape can account for, small enough to stay a test.
     /// </summary>
     private const int MEASURED_ROWS = 500;
+
+    /// <summary>
+    /// How many rows are there before the measured ones: enough that the index of a key no longer fits
+    /// into the cache of <see cref="CountedDatabase"/>.
+    /// </summary>
+    private const int ROWS_BEFORE = 5_000;
 
     /// <summary>What a stretch of statements cost, in work rather than in milliseconds.</summary>
     private sealed record Work(int PagesRead, int PagesWritten, int Flushes)

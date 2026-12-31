@@ -580,7 +580,9 @@ public class ConcurrentInsertStressTests : IDisposable
         for (int i = 0; i < 20; i++)
         {
             engine.Execute($"INSERT INTO Users (Name) VALUES ('User{i}')");
-            engine.Execute($"INSERT INTO Orders (UserId, Amount) VALUES ({i + 1}, {i * 10.5m})");
+            engine.Execute(
+                "INSERT INTO Orders (UserId, Amount) VALUES (@user, @amount)",
+                new Dictionary<string, object?> { { "@user", i + 1 }, { "@amount", i * 10.5m } });
             engine.Execute($"INSERT INTO Logs (Action) VALUES ('Created User{i}')");
         }
 

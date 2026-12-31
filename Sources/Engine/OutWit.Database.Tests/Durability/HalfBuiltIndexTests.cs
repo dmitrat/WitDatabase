@@ -1,4 +1,6 @@
 using System.Data.Common;
+using System.Runtime;
+using System.Runtime.CompilerServices;
 using OutWit.Database.AdoNet;
 
 namespace OutWit.Database.Tests.Durability;
@@ -54,6 +56,12 @@ public sealed class HalfBuiltIndexTests
 
     /// <summary>The rows the UNIQUE control writes - it fails on the data, not on the cache.</summary>
     private const int CONTROL_ROWS = 200;
+
+    /// <summary>
+    /// What may be allocated between the failed build and the question about its file without a
+    /// collection: ten times what the build takes, 1.7 MB as measured.
+    /// </summary>
+    private const long UNCOLLECTED_BYTES = 16 * 1024 * 1024;
 
     #endregion
 
@@ -201,8 +209,8 @@ public sealed class HalfBuiltIndexTests
     }
 
     /// <summary>
-    /// <b>PINS A DEFECT, NOT CORRECT BEHAVIOUR.</b> A failed index build still holds the index file
-    /// for the life of the process, and the fix should invert the first assertion below.
+    /// <b>PINS A DEFECT, NOT CORRECT BEHAVIOUR.</b> A failed index build leaves the index file open, and
+    /// nothing closes it but the garbage collector. The fix should invert the first assertion below.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -219,33 +227,48 @@ public sealed class HalfBuiltIndexTests
     /// <b>The reopen below already works</b>, which is what makes the damage recoverable in
     /// practice: nothing names that file any more.
     /// </para>
+    /// <para>
+    /// <b>No collection may run between the build and the question.</b> The abandoned file belongs to
+    /// an object nobody holds, so a collection at the wrong moment closes it, and this case then said
+    /// that the defect was gone: once in more than a hundred runs of the project. The second assertion is
+    /// the other half of the same fact, and it is what says that the file is abandoned and not kept.
+    /// </para>
     /// </remarks>
     [Test]
     public void AFailedIndexBuildStillHoldsItsFileTest()
     {
-        using (var connection = Connect(smallCache: true))
-        {
-            Seed(connection, ROWS, i => i % DISTINCT_VALUES);
+        bool isHeld, isUncollected;
 
-            Assert.That(() => Execute(connection, "CREATE INDEX IX_T_V ON T (V)"),
-                Throws.Exception,
-                "the build did not fail, so this case is not measuring a failed build");
+        try
+        {
+            FailToBuildAnIndex();
+            isHeld = IndexFileIsHeld();
         }
+        finally
+        {
+            // Out of it by itself when more was allocated than was asked for: then a collection has run.
+            isUncollected = GCSettings.LatencyMode == GCLatencyMode.NoGCRegion;
+
+            if (isUncollected)
+                GC.EndNoGCRegion();
+        }
+
+        Assume.That(isUncollected, Is.True,
+            "a garbage collection ran between the failed build and the question, so the answer is chance");
 
         // Asked of the FILE rather than through a reopen: a reopen only meets the leak while the
         // catalogue still names the index, and it no longer does, so a handle nobody happens to
-        // collide with would go unnoticed. PINS THE DEFECT - the fix inverts this to Throws.Nothing.
-        Assert.That(() =>
-            {
-                using var _ = new FileStream(
-                    Path.Combine(m_databasePath + "_indexes", "IX_T_V.idx"),
-                    FileMode.Open,
-                    FileAccess.ReadWrite,
-                    FileShare.None);
-            },
-            Throws.InstanceOf<IOException>(),
+        // collide with would go unnoticed. PINS THE DEFECT - the fix inverts this to Is.False.
+        Assert.That(isHeld, Is.True,
             "the index file can be opened exclusively, so the leak this case pins is gone - invert "
             + "the assertion rather than deleting the case");
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+
+        Assert.That(IndexFileIsHeld(), Is.False,
+            "the index file is still open after a collection, so something alive holds it: that is "
+            + "another defect than the abandoned file this case pins");
 
         Assert.That(() =>
             {
@@ -274,6 +297,47 @@ public sealed class HalfBuiltIndexTests
         connection.Open();
 
         return connection;
+    }
+
+    /// <summary>
+    /// Provokes the failed build and leaves no collection to run until the caller ends the region. A
+    /// method of its own, so that no local of the test keeps the connection alive after it.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void FailToBuildAnIndex()
+    {
+        using var connection = Connect(smallCache: true);
+
+        Seed(connection, ROWS, i => i % DISTINCT_VALUES);
+
+        GC.TryStartNoGCRegion(UNCOLLECTED_BYTES);
+
+        Assert.That(() => Execute(connection, "CREATE INDEX IX_T_V ON T (V)"),
+            Throws.Exception,
+            "the build did not fail, so this case is not measuring a failed build");
+    }
+
+    /// <summary>Whether somebody still has the file of the failed index open.</summary>
+    private bool IndexFileIsHeld()
+    {
+        try
+        {
+            using var _ = new FileStream(
+                Path.Combine(m_databasePath + "_indexes", "IX_T_V.idx"),
+                FileMode.Open,
+                FileAccess.ReadWrite,
+                FileShare.None);
+
+            return false;
+        }
+        catch (FileNotFoundException)
+        {
+            throw;
+        }
+        catch (IOException)
+        {
+            return true;
+        }
     }
 
     private static void Seed(DbConnection connection, int rows, Func<int, int> value)

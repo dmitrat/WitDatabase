@@ -65,17 +65,21 @@ public abstract class PerformanceTestsBase
     }
 
     /// <summary>
-    /// Measures allocated memory during an action.
+    /// Measures the memory an action allocates on the thread that runs it.
     /// </summary>
+    /// <remarks>
+    /// Of this thread and not of the process: the threads of the runner and what earlier tests left
+    /// running allocate too, and a single statement is small enough to drown in it.
+    /// </remarks>
     protected static long MeasureAllocatedBytes(Action action)
     {
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
         
-        var before = GC.GetTotalAllocatedBytes(precise: true);
+        var before = GC.GetAllocatedBytesForCurrentThread();
         action();
-        var after = GC.GetTotalAllocatedBytes(precise: true);
+        var after = GC.GetAllocatedBytesForCurrentThread();
         
         return after - before;
     }

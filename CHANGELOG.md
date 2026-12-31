@@ -1,5 +1,23 @@
 ﻿# Changelog
 
+## Unreleased
+
+### Tests answer by what the engine does, not by the speed of the machine
+
+**No behaviour changes; only tests do.** Ten tests and one fixture could fail with nothing wrong in the
+engine:
+
+- **Seven compared times of a few milliseconds.** One pause of the machine was enough: a ratio of 57 was
+  seen against a bound of 30. They count the pages the engine reads now, of the table and of its indexes.
+  500 inserts into a table of 5,000 rows read none, and with the check of a unique column broken on purpose
+  into a scan they read 302,566. Each case has a control that the counter sees a scan. The counted cases
+  run in CI; the clocks did not.
+- **One of these seven, one more test and a fixture depended on the decimal mark of the machine.** Under a
+  culture with a decimal comma 63 cases of `CombinationMatrixTests` failed, because the test printed its
+  numbers by that culture. The answers of the engine were right.
+- **One depended on when garbage is collected, one on what its neighbours allocate.** The first pins a
+  defect that is still there: a `CREATE INDEX` that fails leaves the index file open until a collection.
+
 ## 15.1.0
 
 **A commit is atomic against a killed process and a power failure.** Until now an interruption in the
