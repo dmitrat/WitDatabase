@@ -1647,6 +1647,39 @@ included.
 Until 3.1.2 the way to drop a routine was to run the statement in a query tab.
 
 ---
+
+## Found by running the README's examples in a browser, 2026-12-31
+
+---
+
+## 28. IndexedDB: secondary indexes, MVCC and encryption do not work in the browser
+
+> **OPEN, and not planned.** The README of `OutWit.Database.Core.IndexedDb` promised all three and
+> says now that they are not supported. A plain database and `WithTransactions()` work: 300 rows,
+> closed and opened again.
+
+Measured in headless Chrome with a Blazor WebAssembly program. The runtime of WebAssembly cannot wait
+for a task that has not finished: `GetAwaiter().GetResult()` on one throws
+`PlatformNotSupportedException`, "Cannot wait on monitors on this runtime".
+
+| With IndexedDB | What happens | Cause |
+|---|---|---|
+| Indexes of `SecondaryIndexFactoryIndexedDb` | `CreateIndex` throws `PlatformNotSupportedException` | The factory and most of `SecondaryIndexIndexedDb` wait for the browser, because the interface of an index is synchronous |
+| `WithMvcc()` | Works while the data fits into one page, then a write throws the same | The write goes through the synchronous `StoreBTree.Put`; a new page needs `StorageIndexedDb.SetSize`, which waits |
+| Encryption, AES-GCM and BouncyCastle | `BuildAsync` throws `InvalidOperationException` | The default page of 4096 bytes is refused, for encryption needs 28 more. With 4124 the storage is "not initialized": `BuildAsync` initialises a storage that is `IAsyncInitializable`, and `StorageEncrypted` around it is not |
+
+**One observation is not explained.** With MVCC, a transaction committed, a second one rolled back, both
+`await using`, and then two reads gave no answer within 8 seconds. The same steps one at a time work.
+
+**Why no test shows it.** The tests of the package run against an imitation of the browser whose answers
+are ready at once, so nothing ever has to wait. A mend needs a test in a real browser first.
+
+**What it would take, from reading the code and not from trying:** encryption is the smallest, though
+`CryptoPreamble` also calls `SetSize` synchronously and may be the next thing to fail; MVCC needs an
+asynchronous path for its writes; indexes need an asynchronous interface.
+
+---
+
 ## Verifying a fix
 
 WitAnalytics is a ready-made regression harness: its stats test fixture runs the
