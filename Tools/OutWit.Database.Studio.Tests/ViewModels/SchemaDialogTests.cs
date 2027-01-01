@@ -235,6 +235,40 @@ public class SchemaDialogTests
         });
     }
 
+    /// <summary>
+    /// The pair of brackets around the whole is written by the editor, so one that is there already is
+    /// taken away; and only a pair. <c>(a) AND (b)</c> begins with a bracket and ends with one, and a
+    /// trigger with that condition lost both when it was opened for editing. Typed, or opened.
+    /// </summary>
+    [TestCase("(NEW.Total > 100) AND (NEW.Total < 500)", "(NEW.Total > 100) AND (NEW.Total < 500)")]
+    [TestCase("(NEW.Total > 100)", "NEW.Total > 100")]
+    [TestCase("((NEW.Total > 100) AND (NEW.Total < 500))", "(NEW.Total > 100) AND (NEW.Total < 500)")]
+    [TestCase("(NEW.Status = ')')", "NEW.Status = ')'")]
+    [TestCase("(NEW.Status = ')') OR (NEW.Status = '(')", "(NEW.Status = ')') OR (NEW.Status = '(')")]
+    public void OnlyAPairOfBracketsIsTakenAwayTest(string typed, string written)
+    {
+        var vm = TriggerEditor();
+        vm.Name = "TR_Brackets";
+        vm.Body = "INSERT INTO OrdersAudit (OrderId) VALUES (NEW.Id);";
+        vm.Condition = typed;
+
+        var opened = TriggerEditor(new TriggerInfo
+        {
+            Name = vm.Name, Table = "Orders", Timing = "AFTER", Event = "INSERT",
+            Condition = typed, Body = vm.Body
+        });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(vm.GeneratedDdl, Does.Contain($"WHEN ({written})"));
+            Assert.That(vm.IsValid, Is.True, string.Join("; ", vm.Problems));
+
+            Assert.That(opened.Condition, Is.EqualTo(written));
+            Assert.That(opened.GeneratedDdl, Does.Contain($"WHEN ({written})"));
+            Assert.That(opened.IsValid, Is.True, string.Join("; ", opened.Problems));
+        });
+    }
+
     [Test]
     public async Task WhatTheEditorWritesIsAcceptedByTheEngineAsync()
     {

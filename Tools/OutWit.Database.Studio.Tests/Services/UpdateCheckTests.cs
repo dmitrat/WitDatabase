@@ -100,6 +100,18 @@ public class UpdateCheckTests
         Assert.That(decision.Verdict, Is.EqualTo(UpdateVerdict.Unreadable));
     }
 
+    /// <summary>
+    /// A date with the time in it is a number no version can hold. It was an exception.
+    /// </summary>
+    [TestCase("studio-v20270101120000.1")]
+    [TestCase("studio-v3.20270101120000")]
+    [TestCase("studio-v3.1.20270101120000")]
+    [TestCase("studio-v3.1.2.20270101120000")]
+    public void ANumberTooLargeForAVersionIsRefusedTooTest(string tag)
+    {
+        Assert.That(UpdateCheck.Decide(Release(tag), CURRENT, null).Verdict, Is.EqualTo(UpdateVerdict.Unreadable));
+    }
+
     #endregion
 
     #region Skipping

@@ -89,6 +89,8 @@ public sealed class ConnectionInfo : ModelBase
     /// The same connection string with the password replaced. Everything that makes a failed open
     /// diagnosable - the data source, read-only, whether encryption was asked for, the store - is kept:
     /// a log that says nothing about the attempt is a different defect from one that says too much.
+    /// An encryption asked for WITHOUT a password is written too, and said to be without one: the engine
+    /// is not told of it at all, so this line is the only place where it can be seen.
     /// </summary>
     public string ToLogString()
     {
@@ -118,6 +120,10 @@ public sealed class ConnectionInfo : ModelBase
             // means nothing for a database that is not encrypted.
             if (IsLegacyEncryption)
                 builder.Append(";Legacy Encryption=true");
+        }
+        else if (IsEncrypted && redactSecrets)
+        {
+            builder.Append($";Encryption={EncryptionProvider} (no password)");
         }
 
         if (!string.IsNullOrEmpty(StorageEngine) && StorageEngine != DEFAULT_STORAGE_ENGINE)

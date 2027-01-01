@@ -81,6 +81,25 @@ public class CreateDialogStorageTests
     }
 
     /// <summary>
+    /// A database in memory has no file to name, and one on disk has.
+    /// </summary>
+    [Test]
+    public void OnlyADatabaseOnDiskWaitsForAPathTest()
+    {
+        var connection = m_studio.Connection;
+
+        connection.IsNewDatabase = true;
+        connection.ConnectionInfo.FilePath = string.Empty;
+        connection.ChooseStorageCommand.Execute("btree");
+
+        Assert.That(connection.CanConnect, Is.False, "nobody has said where it is");
+
+        connection.ChooseStorageCommand.Execute("memory");
+
+        Assert.That(connection.CanConnect, Is.True);
+    }
+
+    /// <summary>
     /// The storage decides what the NEXT question is - which is the whole reason it is asked first.
     /// </summary>
     [TestCase("btree", true, false, false)]

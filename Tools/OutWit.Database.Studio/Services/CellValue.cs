@@ -116,11 +116,13 @@ public static class CellValue
             case double number:
                 return number.ToString("R", CultureInfo.InvariantCulture);
 
-            case string line when line.Contains('\n') || line.Contains('\r'):
+            case string line:
+                // Every line end there is, and not only the two everybody types: a text with U+2028 in
+                // it takes two lines as well.
                 return line.ReplaceLineEndings(" ¶ ");
 
             default:
-                return value as string ?? System.Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
+                return System.Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
         }
     }
 
@@ -132,8 +134,9 @@ public static class CellValue
         return value switch
         {
             null or DBNull => "NULL",
-            byte[] bytes => Hex(bytes),
+            byte[] bytes => Hex(bytes, bytes.Length),
             string text => text,
+            Guid guid => guid.ToString(),
             _ => Display(value)
         };
     }

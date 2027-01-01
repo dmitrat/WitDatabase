@@ -870,7 +870,7 @@
   "Format.Reason.HasComment": "a statement with a comment in it stays as written - the parser drops comments",
   "Format.Reason.DoesNotParse": "a statement that does not parse on its own stays as written",
   "Format.Reason.CannotBeSerialized": "the parser cannot write this kind of statement back out, so it stays as written",
-  "Format.Reason.NoRoundTrip": "this statement does not survive a round trip through the parser, so it stays as written",
+  "Format.Reason.NoRoundTrip": "formatting would change what this statement says, so it stays as written",
   "Tab.DatabaseOf": "{0} - Database",
   "Tab.Database": "Database",
   "Count.Views": {

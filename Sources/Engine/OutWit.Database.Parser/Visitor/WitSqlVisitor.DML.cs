@@ -1,3 +1,4 @@
+using Antlr4.Runtime;
 using OutWit.Database.Parser.Expressions;
 using OutWit.Database.Parser.Generated;
 using OutWit.Database.Parser.Schema.Clauses;
@@ -12,18 +13,42 @@ internal sealed partial class WitSqlVisitor
 {
     #region Query Expression (SELECT with CTE/Set Operations)
 
-    private new WitSqlStatementSelect VisitQueryExpression(WitSqlParser.QueryExpressionContext context)
+    private new WitSqlStatementSelect VisitQueryExpression(WitSqlParser.QueryExpressionContext context) =>
+        VisitQueryExpression(context, context.Start, false, null);
+
+    /// <summary>
+    /// A query, placed at the token it begins with.
+    /// </summary>
+    /// <param name="context">The query.</param>
+    /// <param name="start">
+    /// Where the whole query begins. That is not where its first <c>SELECT</c> is: a <c>WITH</c> comes
+    /// before it, and so does a bracket around the first term. Whoever cuts a script into statements
+    /// cuts at this place, and a cut at the <c>SELECT</c> leaves the <c>WITH</c> behind.
+    /// </param>
+    /// <param name="isRecursive">Whether the <c>WITH</c> around these brackets is recursive.</param>
+    /// <param name="cteDefinitions">
+    /// What the <c>WITH</c> around these brackets defines, or null. The brackets make no node of their
+    /// own, so what stands before them belongs to the query inside.
+    /// </param>
+    private WitSqlStatementSelect VisitQueryExpression(
+        WitSqlParser.QueryExpressionContext context,
+        IToken start,
+        bool isRecursive,
+        List<ClauseCteDefinition>? cteDefinitions)
     {
         // Parse CTE definitions if present
-        List<ClauseCteDefinition>? cteDefinitions = null;
-        var isRecursive = false;
-
         if (context.withClause() is { } withClause)
         {
-            isRecursive = withClause.RECURSIVE() != null;
-            cteDefinitions = withClause.cteDefinition()
+            var own = withClause.cteDefinition()
                 .Select(VisitCteDefinition)
                 .ToList();
+
+            // A name defined again inside the brackets hides the one outside them.
+            var outer = (cteDefinitions ?? [])
+                .Where(cte => !own.Any(inner => inner.Name.Equals(cte.Name, StringComparison.OrdinalIgnoreCase)));
+
+            isRecursive |= withClause.RECURSIVE() != null;
+            cteDefinitions = [.. outer, .. own];
         }
 
         // Parse the first query term
@@ -32,16 +57,16 @@ internal sealed partial class WitSqlVisitor
 
         if (queryTerm.selectStatement() is { } selectCtx)
         {
-            select = VisitSelectStatementWithCte(selectCtx, isRecursive, cteDefinitions);
+            select = VisitSelectStatementWithCte(selectCtx, start, isRecursive, cteDefinitions);
         }
         else if (queryTerm.valuesQuery() is { } valuesCtx)
         {
-            select = VisitValuesQuery(valuesCtx);
+            select = VisitValuesQuery(valuesCtx, start, isRecursive, cteDefinitions);
         }
         else
         {
             // Nested queryExpression in parentheses
-            select = VisitQueryExpression(queryTerm.queryExpression());
+            select = VisitQueryExpression(queryTerm.queryExpression(), start, isRecursive, cteDefinitions);
         }
 
         // Parse set operations (UNION, INTERSECT, EXCEPT)
@@ -62,7 +87,7 @@ internal sealed partial class WitSqlVisitor
                 }
                 else if (rightTerm.valuesQuery() is { } rightValuesCtx)
                 {
-                    rightQuery = VisitValuesQuery(rightValuesCtx);
+                    rightQuery = VisitValuesQuery(rightValuesCtx, rightValuesCtx.Start, false, null);
                 }
                 else
                 {
@@ -135,13 +160,14 @@ internal sealed partial class WitSqlVisitor
 
     private WitSqlStatementSelect VisitSelectStatementWithCte(
         WitSqlParser.SelectStatementContext context,
+        IToken start,
         bool isRecursive,
         List<ClauseCteDefinition>? cteDefinitions)
     {
         return new WitSqlStatementSelect
         {
-            Line = context.Start.Line,
-            Column = context.Start.Column,
+            Line = start.Line,
+            Column = start.Column,
             IsDistinct = context.DISTINCT() != null,
             // TOP n is SQL Server's spelling of a row limit, and it is mapped onto the limit the
             // engine already has rather than carried as a second concept. Nothing downstream needs
@@ -184,13 +210,17 @@ internal sealed partial class WitSqlVisitor
 
     public override WitSqlStatementSelect VisitSelectStatement(WitSqlParser.SelectStatementContext context)
     {
-        return VisitSelectStatementWithCte(context, false, null);
+        return VisitSelectStatementWithCte(context, context.Start, false, null);
     }
 
     /// <summary>
     /// <c>VALUES (1), (2)</c> - a query whose rows are written out rather than read.
     /// </summary>
-    private WitSqlStatementSelect VisitValuesQuery(WitSqlParser.ValuesQueryContext context)
+    private WitSqlStatementSelect VisitValuesQuery(
+        WitSqlParser.ValuesQueryContext context,
+        IToken start,
+        bool isRecursive,
+        List<ClauseCteDefinition>? cteDefinitions)
     {
         var rows = context.valuesList().valueRow()
             .Select(row => (IReadOnlyList<WitSqlExpression>)row.expression()
@@ -200,8 +230,10 @@ internal sealed partial class WitSqlVisitor
 
         return new WitSqlStatementSelect
         {
-            Line = context.Start.Line,
-            Column = context.Start.Column,
+            Line = start.Line,
+            Column = start.Column,
+            IsRecursive = isRecursive,
+            CteDefinitions = cteDefinitions,
             SelectList = [new ClauseSelectItem { IsStar = true }],
             ValuesRows = rows
         };

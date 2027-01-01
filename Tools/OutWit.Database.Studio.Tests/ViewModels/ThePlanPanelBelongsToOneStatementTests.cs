@@ -109,6 +109,26 @@ public class ThePlanPanelBelongsToOneStatementTests
     }
 
     /// <summary>
+    /// A refusal is about the statement that was refused, and not about the one explained before it.
+    /// </summary>
+    [Test]
+    public async Task ARefusalNamesItsOwnStatementTest()
+    {
+        await StudioFixture.PressAsync(m_tab.ShowPlanCommand);
+
+        m_tab.SqlText = "UPDATE Customers SET Name = 'x' WHERE Id = 1";
+
+        await StudioFixture.PressAsync(m_tab.ShowPlanCommand);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(m_tab.PlanMessage, Is.Not.Null, "the engine explains queries only");
+            Assert.That(m_tab.Plan.IsEmpty, Is.True);
+            Assert.That(m_tab.PlanStatement, Is.EqualTo(m_tab.SqlText));
+        });
+    }
+
+    /// <summary>
     /// The control: running the statement the plan was built for keeps it.
     /// </summary>
     [Test]

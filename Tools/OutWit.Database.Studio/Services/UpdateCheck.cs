@@ -105,7 +105,8 @@ public static class UpdateCheck
     /// <remarks>
     /// Everything that is not the numbers is ignored on purpose: the running build calls itself
     /// <c>3.0.0-dev</c> and the tags are <c>studio-v*</c>. Comparing <c>3.0.0-dev</c> to <c>3.0.0</c> as
-    /// STRINGS would offer a user the version they already have.
+    /// STRINGS would offer a user the version they already have. A number too large to be a part of a
+    /// version is no version either, and the answer is null and not an exception.
     /// </remarks>
     public static Version? Parse(string? text)
     {
@@ -117,11 +118,17 @@ public static class UpdateCheck
         if (!match.Success)
             return null;
 
-        return new Version(
-            int.Parse(match.Groups[1].Value),
-            int.Parse(match.Groups[2].Value),
-            match.Groups[3].Success ? int.Parse(match.Groups[3].Value) : 0,
-            match.Groups[4].Success ? int.Parse(match.Groups[4].Value) : 0);
+        var parts = new int[4];
+
+        for (var i = 0; i < parts.Length; i++)
+        {
+            var group = match.Groups[i + 1];
+
+            if (group.Success && !int.TryParse(group.Value, out parts[i]))
+                return null;
+        }
+
+        return new Version(parts[0], parts[1], parts[2], parts[3]);
     }
 
     private static string Text(Version version) =>

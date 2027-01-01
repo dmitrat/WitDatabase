@@ -113,7 +113,7 @@ public static class SqlSearch
     /// wrapping to the first match when the caret is past the last one.
     /// </summary>
     /// <remarks>
-    /// Zero when there are no matches, so the caller can treat "which one" and "how many" as one pair.
+    /// -1 when there are no matches: there is none to stand on, and zero would be the first of them.
     /// Wrapping is not decoration - a search that stops at the end of the file makes a person scroll
     /// back to the top and press it again, and every editor they have used wraps.
     /// </remarks>

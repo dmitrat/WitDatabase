@@ -93,7 +93,8 @@ public sealed class GitHubReleaseFeed : IReleaseFeed
 
             foreach (var element in document.RootElement.EnumerateArray())
             {
-                var tag = element.GetProperty("tag_name").GetString();
+                // An entry without a tag is not Studio's, and is no reason to stop reading the rest.
+                var tag = element.TryGetProperty("tag_name", out var name) ? name.GetString() : null;
 
                 if (tag == null || !tag.StartsWith(STUDIO_TAG, StringComparison.OrdinalIgnoreCase))
                     continue;

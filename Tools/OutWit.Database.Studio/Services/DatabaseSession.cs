@@ -102,6 +102,8 @@ public sealed partial class DatabaseSession : IDatabaseSession, IDisposable
 
             m_logger.LogInformation("Successfully connected to database: {FilePath}", Connection.FilePath);
 
+            LastError = null;
+
             RaiseStatusChangedIfNeeded();
             return true;
         }

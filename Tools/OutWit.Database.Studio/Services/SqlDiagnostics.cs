@@ -58,6 +58,11 @@ public static class SqlDiagnostics
     /// Where that name is written, as an offset in the statement. Identifiers only - a name that also
     /// appears inside a string literal must not be underlined there.
     /// </summary>
+    /// <remarks>
+    /// The engine reports <c>"Ordres"</c> and <c>[Ordres]</c> without their quotes, and the offset is of
+    /// the name inside them: from here the caller underlines, and replaces, as many characters as the
+    /// name has. A name that holds a doubled quote is longer in the text than it is, so it is not found.
+    /// </remarks>
     public static int? LocateName(string statement, string name)
     {
         if (string.IsNullOrEmpty(statement) || string.IsNullOrEmpty(name))
@@ -68,8 +73,10 @@ public static class SqlDiagnostics
             if (token.Kind is not (SqlTokenKind.Word or SqlTokenKind.QuotedName))
                 continue;
 
-            if (token.Is(name))
-                return token.Start;
+            if (!string.Equals(SqlLexer.Unquote(token.Text), name, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            return token.Kind == SqlTokenKind.QuotedName ? token.Start + 1 : token.Start;
         }
 
         return null;

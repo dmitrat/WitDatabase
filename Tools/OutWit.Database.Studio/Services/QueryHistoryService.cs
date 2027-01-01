@@ -1,3 +1,4 @@
+using System.Text;
 using Microsoft.Extensions.Logging;
 using OutWit.Database.AdoNet;
 
@@ -115,6 +116,11 @@ public sealed class QueryHistoryService : IQueryHistoryService
     public static readonly TimeSpan MaxAge = TimeSpan.FromDays(30);
 
     public const int MAX_ENTRIES = 5000;
+
+    /// <summary>
+    /// What marks a wildcard of <c>LIKE</c> as the character it is.
+    /// </summary>
+    private const char LIKE_ESCAPE = '\\';
 
     #endregion
 
@@ -259,10 +265,11 @@ public sealed class QueryHistoryService : IQueryHistoryService
                 ? "SELECT Id, QueryText, ConnectionName, ExecutedAt, DurationMs, RowsReturned, Status, Uses " +
                   $"FROM QueryHistory ORDER BY ExecutedAt DESC LIMIT {limit}"
                 : "SELECT Id, QueryText, ConnectionName, ExecutedAt, DurationMs, RowsReturned, Status, Uses " +
-                  $"FROM QueryHistory WHERE QueryText LIKE @term ORDER BY ExecutedAt DESC LIMIT {limit}";
+                  $"FROM QueryHistory WHERE QueryText LIKE @term ESCAPE '{LIKE_ESCAPE}' " +
+                  $"ORDER BY ExecutedAt DESC LIMIT {limit}";
 
             if (!string.IsNullOrWhiteSpace(term))
-                command.Parameters.Add(new WitDbParameter("@term", $"%{term.Trim()}%"));
+                command.Parameters.Add(new WitDbParameter("@term", $"%{Literally(term.Trim())}%"));
 
             using var reader = await command.ExecuteReaderAsync(ct);
 
@@ -290,6 +297,25 @@ public sealed class QueryHistoryService : IQueryHistoryService
         {
             m_gate.Release();
         }
+    }
+
+    /// <summary>
+    /// The term as a pattern that finds just that text: <c>Order_</c> is looked for with its underscore,
+    /// where <c>LIKE</c> would take it for any character and find <c>Orders</c> too.
+    /// </summary>
+    private static string Literally(string term)
+    {
+        var builder = new StringBuilder(term.Length);
+
+        foreach (var c in term)
+        {
+            if (c is '%' or '_' or LIKE_ESCAPE)
+                builder.Append(LIKE_ESCAPE);
+
+            builder.Append(c);
+        }
+
+        return builder.ToString();
     }
 
     public async Task ClearAsync(CancellationToken ct = default)

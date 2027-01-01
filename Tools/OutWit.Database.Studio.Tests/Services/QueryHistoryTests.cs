@@ -144,6 +144,28 @@ public class QueryHistoryTests
         Assert.That(await history.SearchAsync("Nothing like this"), Is.Empty);
     }
 
+    /// <summary>
+    /// The signs <c>LIKE</c> has a meaning for are looked for as they are typed.
+    /// </summary>
+    [TestCase("Order_", "SELECT * FROM Order_Lines")]
+    [TestCase("50%", "SELECT 50% 3")]
+    [TestCase("\\", "SELECT 'C:\\data'")]
+    [TestCase("order_lines", "SELECT * FROM Order_Lines")]
+    public async Task ASearchTakesItsTextLiterallyTest(string term, string expected)
+    {
+        await using var history = Service();
+        await history.InitializeAsync();
+
+        await history.RecordAsync("SELECT * FROM Orders WHERE Total > 500", "sales", 1, 1, "ok");
+        await history.RecordAsync("SELECT * FROM Order_Lines", "sales", 1, 1, "ok");
+        await history.RecordAsync("SELECT 50% 3", "sales", 1, 1, "ok");
+        await history.RecordAsync("SELECT 'C:\\data'", "sales", 1, 1, "ok");
+
+        var found = await history.SearchAsync(term);
+
+        Assert.That(found.Select(entry => entry.Text), Is.EqualTo(new[] { expected }));
+    }
+
     [Test]
     public async Task TheNewestIsFirstTest()
     {

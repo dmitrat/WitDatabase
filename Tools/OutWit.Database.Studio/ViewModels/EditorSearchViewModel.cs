@@ -215,12 +215,12 @@ public class EditorSearchViewModel : ViewModelBase<ApplicationViewModel>
     {
         var (text, count) = SqlSearch.ReplaceAll(m_target.Text, Term, Replacement, Options());
 
+        Replaced = count;
+
         if (count == 0)
             return;
 
         Write(text);
-
-        Replaced = count;
         Refresh();
     }
 

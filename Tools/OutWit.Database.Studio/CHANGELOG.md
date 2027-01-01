@@ -3,6 +3,40 @@
 Studio is versioned separately from the WitDatabase engine and released under its own `studio-v*` tag.
 The engine's changelog is `/CHANGELOG.md`.
 
+## Unreleased
+
+Places where Studio did not do what it says of itself, found by a mutation study of its tests.
+
+### A query that begins with `WITH` runs
+
+Studio sends a script statement by statement, and cut a query with a `WITH` at its `SELECT`: the engine got
+`SELECT Id FROM Big` and answered "Table 'Big' not found". In the middle of a script the head of the `WITH` was
+glued to the statement before it. A query that begins with a bracket was cut the same way. The place came from
+the engine's parser and is mended there.
+
+### Format does not drop parts of a statement
+
+Of twenty queries that parse, twelve came back as others, with "formatted" in the status bar: the second half of
+a `UNION`, `FOR UPDATE`, `NULLS LAST`, `RETURNING`, `ON CONFLICT`, `OR REPLACE`, the `FROM` of an `UPDATE` and
+the `USING` of a `DELETE` were gone. The formatter compared what it had written with itself. It compares it with
+what was typed now, and a statement it cannot write whole stays as it is, with the reason beside it.
+
+### The tree keeps what was open
+
+Every refresh closed every folder but the tables, and a refresh follows every change of the schema. Folders stay
+open now, in any language, and so do tables with their columns.
+
+### Smaller
+
+- The search in the history takes `_`, `%` and `\` as they are typed: `Order_` found `Orders` as well.
+- A missing name written in quotes or brackets is underlined, and the correction goes inside them.
+- Completion knows an alias in quotes or brackets: `FROM Orders AS [Ord]`.
+- The log names an encryption that was asked for without a password.
+- Opening a trigger for editing takes its condition out of its brackets by the same rule that puts it back.
+- A refused plan is shown as that of the statement that was refused.
+- A release without a tag, or with a number too large for a version, no longer ends the check for updates.
+- Tests: two cases of `DatabaseTabTests` failed when they were run by themselves.
+
 ## 3.1.2
 
 **Engine: 14.0.1**, and that is the first reason for this release. Two planner defects were found

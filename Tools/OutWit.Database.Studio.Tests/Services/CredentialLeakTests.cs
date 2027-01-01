@@ -219,5 +219,25 @@ public class CredentialLeakTests
         });
     }
 
+    /// <summary>
+    /// An encryption asked for without a password. The engine is told nothing of it, so the line in
+    /// the log is the only place where anybody can see why the database would not open.
+    /// </summary>
+    [Test]
+    public void AnEncryptionAskedForWithoutAPasswordIsInTheLogTest()
+    {
+        var connection = new ConnectionInfo { FilePath = "sales.witdb", IsEncrypted = true };
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(connection.ToLogString(), Does.Contain("Encryption=aes-gcm (no password)"));
+            Assert.That(connection.BuildConnectionString(), Is.EqualTo("Data Source=sales.witdb"));
+
+            connection.IsEncrypted = false;
+
+            Assert.That(connection.ToLogString(), Is.EqualTo("Data Source=sales.witdb"), "and only when it was");
+        });
+    }
+
     #endregion
 }

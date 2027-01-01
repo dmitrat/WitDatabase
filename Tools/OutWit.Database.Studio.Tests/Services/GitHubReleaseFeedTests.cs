@@ -147,6 +147,19 @@ public class GitHubReleaseFeedTests
     }
 
     /// <summary>
+    /// An entry without a tag is passed over like any other that is not Studio's. It ended the reading,
+    /// and the Studio release behind it was not offered to anybody.
+    /// </summary>
+    [Test]
+    public async Task AnEntryWithoutATagHidesNothingTest()
+    {
+        var feed = new GitHubReleaseFeed(NullLogger.Instance, new HttpClient(new CannedHandler(
+            "[{\"body\":\"a draft\"},{\"tag_name\":null},{\"tag_name\":\"studio-v2.0.0\"}]", HttpStatusCode.OK)));
+
+        Assert.That((await feed.LatestAsync())?.Tag, Is.EqualTo("studio-v2.0.0"));
+    }
+
+    /// <summary>
     /// Control: a feed that cannot be read answers null rather than throwing at the caller, which is
     /// what makes a failed background check silent.
     /// </summary>

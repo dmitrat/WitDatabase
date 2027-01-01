@@ -108,6 +108,30 @@ public class SqlScriptTests
     }
 
     /// <summary>
+    /// Statements that do not begin with their <c>SELECT</c>: the cut is where they begin.
+    /// </summary>
+    [TestCase("WITH Big AS (SELECT Id FROM T) SELECT Id FROM Big")]
+    [TestCase("WITH RECURSIVE N(X) AS (SELECT 1 UNION ALL SELECT X + 1 FROM N WHERE X < 5) SELECT X FROM N")]
+    [TestCase("WITH Big AS (SELECT Id FROM T) (SELECT Id FROM Big)")]
+    [TestCase("(SELECT 2 UNION SELECT 3)")]
+    [TestCase("(SELECT 2) UNION (SELECT 3)")]
+    public void AStatementIsCutWhereItBeginsAndNotAtItsSelectTest(string statement)
+    {
+        var script = $"SELECT 1;\n{statement};\nSELECT 4";
+
+        var split = SqlScript.Split(script);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(split.Statements.Select(span => span.Text),
+                Is.EqualTo(new[] { "SELECT 1;", statement + ";", "SELECT 4" }));
+
+            Assert.That(SqlScript.At(split, script.IndexOf(statement, StringComparison.Ordinal))?.Index, Is.EqualTo(1),
+                "a caret on its first word is in it");
+        });
+    }
+
+    /// <summary>
     /// A compound <c>BEGIN … END</c> body stays inside its statement, with a statement either side of
     /// it as the control.
     /// </summary>

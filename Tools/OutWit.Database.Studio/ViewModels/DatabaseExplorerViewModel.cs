@@ -804,7 +804,7 @@ public class DatabaseExplorerViewModel : ViewModelBase<ApplicationViewModel>
                 // The colour the Open dialog promised. The tabs and the Connections window both
                 // carried it while the roots in the tree looked identical to each other.
                 ColorIndex = session.ColorIndex,
-                IsExpanded = firstLoad || IsExpanded(expandedNodes, session, DatabaseNodeType.Database, session.DisplayName)
+                IsExpanded = firstLoad || IsExpanded(expandedNodes, session, DatabaseNodeType.Database)
             };
 
             // The completion catalogue is refreshed here and nowhere else (WS-24): this is the moment
@@ -861,6 +861,8 @@ public class DatabaseExplorerViewModel : ViewModelBase<ApplicationViewModel>
             WatchForExpansion(rootNode);
 
             ReplaceRoot(session, rootNode);
+
+            ReopenTables(session, rootNode, expandedNodes);
 
             // The counts are NOT awaited (2.2): the tree is usable the moment it is drawn, and each
             // number appears when its query comes back - or does not, if it takes too long.
@@ -1159,10 +1161,10 @@ public class DatabaseExplorerViewModel : ViewModelBase<ApplicationViewModel>
     /// A folder of the tree.
     ///
     /// <para>
-    /// <paramref name="key"/> is a catalogue key rather than the caption, and the folder is remembered
-    /// as expanded BY IT: the name on screen changes with the language, and a memory keyed by what is
-    /// drawn would forget every open folder the moment somebody switched. Found by switching the
-    /// running application to Russian, where the six folders were the only English left in the tree.
+    /// <paramref name="key"/> is a catalogue key rather than the caption, because the name on screen
+    /// changes with the language. Found by switching the running application to Russian, where the six
+    /// folders were the only English left in the tree. Whether the folder was open is remembered by
+    /// neither: see <see cref="ExpandedKey"/>.
     /// </para>
     /// </summary>
     private DatabaseNode BuildFolder(IDatabaseSession session, HashSet<string> expanded, string key,
@@ -1177,7 +1179,7 @@ public class DatabaseExplorerViewModel : ViewModelBase<ApplicationViewModel>
             NodeType = folderType,
             ConnectionId = session.Id,
             ChildrenLoaded = true,
-            IsExpanded = expandedByDefault || IsExpanded(expanded, session, folderType, key)
+            IsExpanded = expandedByDefault || IsExpanded(expanded, session, folderType)
         };
 
         foreach (var child in children)
@@ -1243,14 +1245,35 @@ public class DatabaseExplorerViewModel : ViewModelBase<ApplicationViewModel>
     }
 
     private static bool IsExpanded(HashSet<string> expanded, IDatabaseSession session,
-        DatabaseNodeType nodeType, string name)
+        DatabaseNodeType nodeType, string name = "")
     {
         return expanded.Contains(ExpandedKey(session.Id, nodeType, name));
     }
 
+    /// <summary>
+    /// Opens again the tables and the views that were open before the refresh. After the branch is
+    /// drawn and not while it is built: opening one is what reads its columns.
+    /// </summary>
+    private static void ReopenTables(IDatabaseSession session, DatabaseNode root, HashSet<string> expanded)
+    {
+        foreach (var node in root.Children.SelectMany(folder => folder.Children))
+        {
+            if (!node.ChildrenLoaded && IsExpanded(expanded, session, node.NodeType, node.Name))
+                node.IsExpanded = true;
+        }
+    }
+
+    /// <summary>
+    /// By what a node is remembered as open. A table and a view by their names; the root and the
+    /// folders by their kind alone, because a connection has one of each and what is written on them
+    /// is a caption: it changes with the language, and a memory that holds the caption on one side and
+    /// the catalogue's key on the other finds nothing, which closed every folder at every refresh.
+    /// </summary>
     private static string ExpandedKey(Guid connectionId, DatabaseNodeType nodeType, string name)
     {
-        return $"{connectionId}:{nodeType}:{name}";
+        return nodeType is DatabaseNodeType.Table or DatabaseNodeType.View
+            ? $"{connectionId}:{nodeType}:{name}"
+            : $"{connectionId}:{nodeType}";
     }
 
     #endregion

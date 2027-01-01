@@ -424,12 +424,10 @@ public class ConnectionViewModel : ViewModelBase<ApplicationViewModel>
 
     private void UpdateStatus()
     {
-        // For in-memory database, no file path is needed
-        if (IsNewDatabase && !IsFileBased)
-            CanConnect = !IsConnecting && (!ConnectionInfo.IsEncrypted || !string.IsNullOrWhiteSpace(ConnectionInfo.Password));
+        // A new database in memory needs no file path; any other one does.
+        var needsFile = !IsNewDatabase || IsFileBased;
 
-        // For file-based database, file path is required
-        CanConnect = !string.IsNullOrWhiteSpace(ConnectionInfo.FilePath) 
+        CanConnect = (!needsFile || !string.IsNullOrWhiteSpace(ConnectionInfo.FilePath))
             && !IsConnecting
             && (!ConnectionInfo.IsEncrypted || !string.IsNullOrWhiteSpace(ConnectionInfo.Password));
     }

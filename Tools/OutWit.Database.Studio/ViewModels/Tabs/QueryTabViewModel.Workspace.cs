@@ -264,6 +264,10 @@ public partial class QueryTabViewModel : ISqlCompletionSource
 
         var result = await session.ExecuteQueryAsync($"EXPLAIN {statement}");
 
+        // Whatever the panel shows next is about this statement, a refusal as much as a plan. Named
+        // after a plan alone, a refusal stood under the statement that had been explained before it.
+        PlanStatement = statement;
+
         if (result.ErrorMessage != null)
         {
             // Measured 2026-08-06: this engine explains queries only - EXPLAIN UPDATE is a parse
@@ -275,7 +279,6 @@ public partial class QueryTabViewModel : ISqlCompletionSource
 
         Plan = QueryPlanReader.Read(result.Data);
         PlanMessage = Plan.IsEmpty ? Localization["Query.NoPlan"] : null;
-        PlanStatement = statement;
     }
 
     /// <summary>
