@@ -69,7 +69,7 @@ public sealed partial class IteratorWindow : IteratorBase
         {
             var item = m_selectList[i];
             var name = item.Alias ?? GetColumnName(item.Expression, i);
-            var type = InferColumnType(item.Expression);
+            var type = InferColumnType(item.Expression, m_source.Schema);
             schema.Add(new WitSqlColumnInfo { Name = name, Type = type });
         }
 
@@ -86,10 +86,12 @@ public sealed partial class IteratorWindow : IteratorBase
         };
     }
 
-    private static WitSqlType InferColumnType(WitSqlExpression? expression)
+    private static WitSqlType InferColumnType(
+        WitSqlExpression? expression,
+        IReadOnlyList<WitSqlColumnInfo> sourceSchema)
     {
         if (expression is not WitSqlExpressionFunctionCall func)
-            return WitSqlType.Text;
+            return IteratorProject.InferColumnType(expression, sourceSchema);
 
         var funcName = func.FunctionName.ToUpperInvariant();
 
@@ -108,7 +110,12 @@ public sealed partial class IteratorWindow : IteratorBase
         {
             "COUNT" => WitSqlType.Integer,
             "SUM" or "AVG" => WitSqlType.Real,
-            _ => WitSqlType.Text
+
+            // One of the values of its first argument.
+            "LAG" or "LEAD" or "FIRST_VALUE" or "LAST_VALUE" or "NTH_VALUE" when func.Arguments is { Count: > 0 }
+                => IteratorProject.InferColumnType(func.Arguments[0], sourceSchema),
+
+            _ => IteratorProject.InferColumnType(func, sourceSchema)
         };
     }
 

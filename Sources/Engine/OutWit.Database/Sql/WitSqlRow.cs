@@ -74,6 +74,14 @@ public readonly struct WitSqlRow
     }
 
     /// <summary>
+    /// The same values under other names. Nothing is copied.
+    /// </summary>
+    /// <param name="columnNames">The names, one for each value.</param>
+    /// <returns>The row, as it is if the number of names is not the number of its values.</returns>
+    internal WitSqlRow Renamed(string[] columnNames) =>
+        columnNames.Length == m_values.Length ? new WitSqlRow(m_values, columnNames) : this;
+
+    /// <summary>
     /// Case-insensitive column name lookup (SQL standard behavior).
     /// Supports both exact match and match on column name suffix (e.g., "Name" matches "Users.Name").
     /// </summary>

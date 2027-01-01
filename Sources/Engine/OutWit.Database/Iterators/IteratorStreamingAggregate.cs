@@ -63,7 +63,7 @@ public sealed class IteratorStreamingAggregate : IteratorBase
         m_source = source;
         m_selectList = selectList;
         m_evaluator = new ExpressionEvaluator(context);
-        m_schema = BuildSchema(selectList);
+        m_schema = BuildSchema(selectList, source.Schema);
         m_accumulators = new StreamingAccumulator[selectList.Count];
 
         for (int i = 0; i < selectList.Count; i++)
@@ -108,7 +108,9 @@ public sealed class IteratorStreamingAggregate : IteratorBase
 
     #region Private Methods
 
-    private static List<WitSqlColumnInfo> BuildSchema(IReadOnlyList<ClauseSelectItem> selectList)
+    private static List<WitSqlColumnInfo> BuildSchema(
+        IReadOnlyList<ClauseSelectItem> selectList,
+        IReadOnlyList<WitSqlColumnInfo> sourceSchema)
     {
         var schema = new List<WitSqlColumnInfo>(selectList.Count);
 
@@ -116,7 +118,7 @@ public sealed class IteratorStreamingAggregate : IteratorBase
         {
             var item = selectList[i];
             var name = item.Alias ?? GetColumnName(item.Expression, i);
-            var type = InferColumnType(item.Expression);
+            var type = InferColumnType(item.Expression, sourceSchema);
             schema.Add(new WitSqlColumnInfo { Name = name, Type = type });
         }
 
@@ -132,18 +134,19 @@ public sealed class IteratorStreamingAggregate : IteratorBase
         };
     }
 
-    private static WitSqlType InferColumnType(WitSqlExpression? expression)
+    private static WitSqlType InferColumnType(
+        WitSqlExpression? expression,
+        IReadOnlyList<WitSqlColumnInfo> sourceSchema)
     {
-        if (expression is not WitSqlExpressionFunctionCall func)
-            return WitSqlType.Text;
+        var funcName = (expression as WitSqlExpressionFunctionCall)?.FunctionName.ToUpperInvariant();
 
-        var funcName = func.FunctionName.ToUpperInvariant();
         return funcName switch
         {
             "COUNT" => WitSqlType.Integer,
             "SUM" or "AVG" => WitSqlType.Real,
-            "MIN" or "MAX" => WitSqlType.Text, // Depends on input
-            _ => WitSqlType.Text
+
+            // MIN and MAX have the type of what they are taken from.
+            _ => IteratorProject.InferColumnType(expression, sourceSchema)
         };
     }
 

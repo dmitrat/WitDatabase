@@ -236,6 +236,39 @@ public class WitDbDataReaderTypeTests
 
     #endregion
 
+    #region Grouped Results
+
+    /// <summary>
+    /// A grouped column, <c>MIN</c> and <c>MAX</c> said they were text whatever they held, so a
+    /// <c>DataTable</c> was filled with "42" instead of 42.
+    /// </summary>
+    [TestCase("SELECT Value, COUNT(*) FROM TestGroups GROUP BY Value")]
+    [TestCase("SELECT MIN(Value), MAX(Value) FROM TestGroups")]
+    [TestCase("SELECT MAX(Value), COUNT(*) FROM TestGroups GROUP BY Name")]
+    [TestCase("SELECT Value, LAG(Value, 1, 0) OVER (ORDER BY Id) AS Previous FROM TestGroups")]
+    [TestCase("SELECT NULL AS Value, 1 AS X FROM TestGroups WHERE Id = 0 UNION ALL SELECT Value, Id FROM TestGroups")]
+    public void AGroupedColumnHasTheTypeOfItsValuesTest(string sql)
+    {
+        using var cmd = m_connection.CreateCommand();
+        cmd.CommandText = "CREATE TABLE TestGroups (Id INT PRIMARY KEY, Name VARCHAR(10), Value INT)";
+        cmd.ExecuteNonQuery();
+
+        cmd.CommandText = "INSERT INTO TestGroups VALUES (1, 'a', 42)";
+        cmd.ExecuteNonQuery();
+
+        cmd.CommandText = sql;
+        using var reader = cmd.ExecuteReader();
+
+        Assert.That(reader.Read(), Is.True);
+        Assert.Multiple(() =>
+        {
+            for (var i = 0; i < reader.FieldCount; i++)
+                Assert.That(reader.GetFieldType(i), Is.EqualTo(reader.GetValue(i).GetType()), reader.GetName(i));
+        });
+    }
+
+    #endregion
+
     #region All Types Test
 
     [Test]

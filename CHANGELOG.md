@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+### Every part of a query takes part in its answer
+
+Several shapes of query gave a part of their rows and no error.
+
+- **Brackets keep what stands inside them.** The clauses after the brackets took the place of those inside:
+  `(SELECT 1 UNION SELECT 2) EXCEPT SELECT 3` answered `1`, and
+  `(SELECT Id FROM T ORDER BY Id DESC LIMIT 2) ORDER BY Id LIMIT 1` chose from the whole table. The brackets
+  are carried out first now. `SELECT TOP 1 ... UNION ALL ...` cuts its own arm and not the whole.
+- **A set operation after `COUNT(*)`, `MIN`, `MAX` or `VALUES` is carried out.**
+  `SELECT COUNT(*) FROM T UNION ALL SELECT COUNT(*) FROM U` gave one row. So did `MIN` and `MAX` over an
+  index, and `VALUES (1) UNION ALL SELECT 2`. `LIMIT 0` and `OFFSET` after such a count or `MIN` were ignored.
+- **`SELECT DISTINCT ... GROUP BY ... LIMIT n` gives n distinct rows.** The limit was applied first.
+
+Others failed though nothing was wrong with them.
+
+- **The rows of a `UNION` have the names of its first arm.** `SELECT Id FROM T UNION SELECT 5 ORDER BY Id`
+  failed with "Failed to compare two elements in the array", and a query around such a `UNION` with "Column
+  'Id' not found", unless every arm called its column the same.
+- **`NULL` fits beside any type in a set operation.** `SELECT Id FROM T UNION ALL SELECT NULL` was refused, and
+  so was every `VALUES`.
+- **A grouped column, `MIN`, `MAX` and `LAG` and its like have the type of their values.** They all said they
+  were text, so a `UNION` with a number beside them was refused. **`GetFieldType` and `GetDataTypeName` answer
+  differently for such a column**, and a `DataTable` is filled with 42 where it was filled with "42".
+- **A recursive `WITH` may start from `VALUES`.**
+- **A sort that fails says why:** "ORDER BY: Column 'X' not found".
+
+Not changed, and written down in `Docs/KnownIssues.md`, entry 29: a recursive `WITH` takes no more than two
+arms and ignores a `LIMIT` of its own.
+
 ### A query is placed where it begins, and a `WITH` before brackets is kept
 
 - **`Line` and `Column` of a parsed query are those of its first word.** For a query with a `WITH`, or with a

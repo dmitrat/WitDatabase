@@ -69,6 +69,20 @@ public class SqlFormatterTests
         Assert.That(result.Text, Does.Contain("'O''Brien'"));
     }
 
+    /// <summary>
+    /// The parser reads such brackets as a table and gives it a name of its own. The name is not the
+    /// user's and must not turn up in the editor.
+    /// </summary>
+    [Test]
+    public void BracketsWithALimitOfTheirOwnStayBracketsTest()
+    {
+        var result = SqlFormatter.Format("(select Id from T order by Id desc limit 2) order by Id limit 1;");
+
+        Assert.That(result.Formatted, Is.EqualTo(1));
+        Assert.That(result.Text, Does.StartWith("(SELECT Id FROM T ORDER BY Id DESC LIMIT 2)"));
+        Assert.That(result.Text, Does.Not.Contain("AS "));
+    }
+
     #endregion
 
     #region What it refuses

@@ -59,6 +59,11 @@ internal static class ValidatorSetOperationSchema
         if (left == right)
             return true;
 
+        // A NULL fits beside any type. It is also what a VALUES query declares before its rows have
+        // been evaluated, so this is "not known yet" as often as it is a literal NULL.
+        if (left == WitSqlType.Null || right == WitSqlType.Null)
+            return true;
+
         // Numeric types are compatible with each other
         if (IsNumericType(left) && IsNumericType(right))
             return true;

@@ -1297,6 +1297,24 @@ With the old clause order restored, 9 of the fixture's 13 cases go red and four 
 green: the two controls that cannot fail, the derived-table form, and an out-of-range
 position, which is out of range for one arm as well.
 
+### More of the same, fixed 2027-01-01
+
+Four ways around the fix, found while mending Studio. All of them gave a part of the rows
+and no error, or failed on a query with nothing wrong in it.
+
+- `COUNT(*)`, `MIN` and `MAX` over an index, and `VALUES` return from `Plan` early, and
+  none of them looked at the set operations or at `LIMIT`. They are planned in
+  `PlanFirstArm` now, and what follows an arm is applied in one place.
+- Brackets make no node in the tree, so `(a LIMIT 2) LIMIT 1` had one place for two
+  limits. Where something would be lost, the parser reads the brackets as a table.
+- The rows of the second arm kept their own names, so `ORDER BY Id` found nothing in them
+  when that arm called its column otherwise. This fixture's two arms call it the same.
+- A grouped column said it was text, and the set operation refused to put it beside a
+  number.
+
+`Query/NothingOfAQueryIsLostTests` and the parser's `Grammar/QueryInBracketsTests` are
+the fixtures.
+
 ---
 
 ## 19. Every second migration altered every sized column, both ways
@@ -1677,6 +1695,34 @@ are ready at once, so nothing ever has to wait. A mend needs a test in a real br
 **What it would take, from reading the code and not from trying:** encryption is the smallest, though
 `CryptoPreamble` also calls `SetSize` synchronously and may be the next thing to fail; MVCC needs an
 asynchronous path for its writes; indexes need an asynchronous interface.
+
+---
+
+## Found while mending `UNION`, 2027-01-01
+
+---
+
+## 29. A recursive `WITH` takes two arms and ignores its own `LIMIT`
+
+> **OPEN.** Measured 2027-01-01.
+
+```sql
+WITH RECURSIVE C(N) AS (SELECT 1 UNION ALL SELECT N + 1 FROM C WHERE N < 4 LIMIT 2)
+SELECT N FROM C;      -- 1 2 3 4, where SQLite answers 1 2
+
+WITH RECURSIVE C(N) AS (SELECT 1 UNION ALL SELECT 10
+                        UNION ALL SELECT N + 1 FROM C WHERE N < 3)
+SELECT N FROM C;      -- "exceeded maximum recursion depth of 1000"; SQLite answers 1 10 2 3
+```
+
+`QueryPlanner.CreateRecursiveCteIterator` reads the first query and the FIRST set operation of
+the definition and nothing else. The second shape takes `SELECT 10` for the recursive member,
+which never ends. With the last two arms the other way round the third is lost and nothing says
+so: the answer is 1 2 3, and SQLite refuses the query. `ORDER BY`, `LIMIT` and `OFFSET` of the
+definition are not read at all.
+
+Write the limit into the query that reads from it, and the starting rows as one `VALUES`:
+`WITH RECURSIVE C(N) AS (VALUES (1), (10) UNION ALL SELECT N + 1 FROM C WHERE N < 3)`.
 
 ---
 
