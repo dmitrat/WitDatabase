@@ -34,10 +34,17 @@ public class DatabaseTabTests
 
     #region Setup
 
+    /// <summary>
+    /// Two cases here ask for words alone and open no Studio. They passed after a case that had opened
+    /// one and failed when they were run by themselves.
+    /// </summary>
     [TearDown]
     public async Task TearDown()
     {
-        await m_fixture.DisposeAsync();
+        if (m_fixture is not null)
+            await m_fixture.DisposeAsync();
+
+        m_fixture = null!;
     }
 
     #endregion

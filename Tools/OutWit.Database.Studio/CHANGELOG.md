@@ -35,6 +35,7 @@ open now, in any language, and so do tables with their columns.
 - Opening a trigger for editing takes its condition out of its brackets by the same rule that puts it back.
 - A refused plan is shown as that of the statement that was refused.
 - A release without a tag, or with a number too large for a version, no longer ends the check for updates.
+- Tests: two cases of `DatabaseTabTests` failed when they were run by themselves.
 
 ## 3.1.2
 
