@@ -91,7 +91,13 @@ public sealed class IteratorProject : IteratorBase
         return null;
     }
 
-    private static WitSqlType InferColumnType(WitSqlExpression? expression, IReadOnlyList<WitSqlColumnInfo> sourceSchema)
+    /// <summary>
+    /// The type an expression has over the columns of a source.
+    /// </summary>
+    /// <param name="expression">The expression.</param>
+    /// <param name="sourceSchema">The columns it may name.</param>
+    /// <returns>The type, or text when nothing says what it is.</returns>
+    internal static WitSqlType InferColumnType(WitSqlExpression? expression, IReadOnlyList<WitSqlColumnInfo> sourceSchema)
     {
         return expression switch
         {

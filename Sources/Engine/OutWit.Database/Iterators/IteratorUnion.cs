@@ -1,6 +1,7 @@
 using OutWit.Database.Interfaces;
 using OutWit.Database.Model;
 using OutWit.Database.Sql;
+using OutWit.Database.Types;
 using OutWit.Database.Validators;
 
 namespace OutWit.Database.Iterators;
@@ -9,6 +10,11 @@ namespace OutWit.Database.Iterators;
 /// Iterator for UNION operations.
 /// Returns all rows from both sources, optionally removing duplicates.
 /// </summary>
+/// <remarks>
+/// The columns of the result are called what the LEFT source calls them, and the rows of the right one
+/// are given these names too. Whoever reads the result looks a column up by name in every row - an
+/// <c>ORDER BY</c>, or a query around this one - and the right source may call it anything.
+/// </remarks>
 public sealed class IteratorUnion : IteratorBase
 {
     #region Fields
@@ -18,6 +24,8 @@ public sealed class IteratorUnion : IteratorBase
     private readonly bool m_isAll;
     private HashSet<RowKey>? m_seenRows;
     private bool m_leftExhausted;
+    private IReadOnlyList<WitSqlColumnInfo> m_schema;
+    private string[] m_columnNames = [];
     private WitSqlRow m_current;
 
     #endregion
@@ -37,6 +45,37 @@ public sealed class IteratorUnion : IteratorBase
         m_isAll = isAll;
         
         ValidatorSetOperationSchema.ValidateSchemaCompatibility(left.Schema, right.Schema, "UNION");
+
+        m_schema = BuildSchema();
+    }
+
+    #endregion
+
+    #region Functions
+
+    /// <summary>
+    /// The left source's columns. Where it knows no type, because all it has there is a NULL, the
+    /// right one's type is taken.
+    /// </summary>
+    private IReadOnlyList<WitSqlColumnInfo> BuildSchema()
+    {
+        var left = m_left.Schema;
+        var right = m_right.Schema;
+
+        if (left.Count != right.Count || left.All(column => column.Type != WitSqlType.Null))
+            return left;
+
+        return left
+            .Select((column, i) => column.Type != WitSqlType.Null
+                ? column
+                : new WitSqlColumnInfo
+                {
+                    Name = column.Name,
+                    TableName = column.TableName,
+                    Type = right[i].Type,
+                    IsNullable = true
+                })
+            .ToList();
     }
 
     #endregion
@@ -50,6 +89,10 @@ public sealed class IteratorUnion : IteratorBase
         m_left.Open();
         m_right.Open();
         m_leftExhausted = false;
+
+        // Asked again: a VALUES query knows its types only when it has been opened.
+        m_schema = BuildSchema();
+        m_columnNames = m_schema.Select(column => column.Name).ToArray();
 
         if (!m_isAll)
         {
@@ -81,7 +124,7 @@ public sealed class IteratorUnion : IteratorBase
                 if (!m_right.MoveNext())
                     return false;
 
-                row = m_right.Current;
+                row = m_right.Current.Renamed(m_columnNames);
             }
 
             // For UNION ALL, return all rows
@@ -128,7 +171,7 @@ public sealed class IteratorUnion : IteratorBase
     #region Properties
 
     /// <inheritdoc/>
-    public override IReadOnlyList<WitSqlColumnInfo> Schema => m_left.Schema;
+    public override IReadOnlyList<WitSqlColumnInfo> Schema => m_schema;
 
     /// <inheritdoc/>
     public override WitSqlRow Current => m_current;

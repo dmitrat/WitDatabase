@@ -206,7 +206,8 @@ public sealed partial class QueryPlanner
             FromClause = cteQuery.FromClause,
             WhereClause = cteQuery.WhereClause,
             GroupByClause = cteQuery.GroupByClause,
-            HavingClause = cteQuery.HavingClause
+            HavingClause = cteQuery.HavingClause,
+            ValuesRows = cteQuery.ValuesRows
         };
 
         var allRows = new List<WitSqlRow>();

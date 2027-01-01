@@ -8,6 +8,17 @@ namespace OutWit.Database.Parser.Schema.TableSources;
 [MemoryPackable]
 public sealed partial class TableSourceSubquery : TableSource
 {
+    #region Constants
+
+    /// <summary>
+    /// What a query in brackets is called when the parser reads it as a table: in
+    /// <c>(SELECT Id FROM T LIMIT 2) LIMIT 1</c> each of the two limits needs a query of its own.
+    /// Nobody wrote this name, so it is not one that somebody is likely to have given to something.
+    /// </summary>
+    internal const string BRACKETS_ALIAS = "query_in_brackets";
+
+    #endregion
+
     #region Model Base
 
     public override bool Is(ModelBase? other, double tolerance = DEFAULT_TOLERANCE)

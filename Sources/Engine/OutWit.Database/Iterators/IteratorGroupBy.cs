@@ -69,7 +69,7 @@ public sealed class IteratorGroupBy : IteratorBase
         m_selectList = selectList;
         m_havingClause = havingClause;
         m_evaluator = new ExpressionEvaluator(context);
-        m_schema = BuildSchema(selectList);
+        m_schema = BuildSchema(selectList, source.Schema);
         
         // Only store all rows if HAVING clause exists (needed for aggregate evaluation in HAVING)
         // HAVING is not the only thing that needs the group's rows. A select item that CONTAINS an
@@ -83,14 +83,16 @@ public sealed class IteratorGroupBy : IteratorBase
 
     #region Functions
 
-    private static List<WitSqlColumnInfo> BuildSchema(IReadOnlyList<ClauseSelectItem> selectList)
+    private static List<WitSqlColumnInfo> BuildSchema(
+        IReadOnlyList<ClauseSelectItem> selectList,
+        IReadOnlyList<WitSqlColumnInfo> sourceSchema)
     {
         var schema = new List<WitSqlColumnInfo>(selectList.Count);
         for (int i = 0; i < selectList.Count; i++)
         {
             var item = selectList[i];
             var name = item.Alias ?? GetColumnName(item.Expression, i);
-            var type = InferColumnType(item.Expression);
+            var type = InferColumnType(item.Expression, sourceSchema);
             schema.Add(new WitSqlColumnInfo { Name = name, Type = type });
         }
         return schema;
@@ -106,19 +108,20 @@ public sealed class IteratorGroupBy : IteratorBase
         };
     }
 
-    private static WitSqlType InferColumnType(WitSqlExpression? expression)
+    private static WitSqlType InferColumnType(
+        WitSqlExpression? expression,
+        IReadOnlyList<WitSqlColumnInfo> sourceSchema)
     {
-        if (expression is not WitSqlExpressionFunctionCall func)
-            return WitSqlType.Text;
+        var funcName = (expression as WitSqlExpressionFunctionCall)?.FunctionName.ToUpperInvariant();
 
-        var funcName = func.FunctionName.ToUpperInvariant();
         return funcName switch
         {
             "COUNT" => WitSqlType.Integer,
             "SUM" or "AVG" => WitSqlType.Real,
-            "MIN" or "MAX" => WitSqlType.Text,
-            "GROUP_CONCAT" => WitSqlType.Text,
-            _ => WitSqlType.Text
+
+            // A grouped column, MIN and MAX keep the type of what they are taken from. They all said
+            // "text", and a UNION with a number beside them was refused over it.
+            _ => IteratorProject.InferColumnType(expression, sourceSchema)
         };
     }
 

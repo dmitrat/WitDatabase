@@ -55,6 +55,52 @@ public static class WitSqlStatementSerializer
     private static string SerializeSelect(WitSqlStatementSelect select)
     {
         var sb = new StringBuilder();
+
+        // Brackets that the parser has read as a table are written as the brackets they were.
+        if (select.FromClause is [TableSourceSubquery { Alias: TableSourceSubquery.BRACKETS_ALIAS } brackets])
+        {
+            sb.Append('(');
+            sb.Append(SerializeSelect(brackets.Subquery));
+            sb.Append(')');
+        }
+        else
+        {
+            AppendSelect(sb, select);
+        }
+
+        // ORDER BY clause
+        if (select.OrderByClause != null && select.OrderByClause.Count > 0)
+        {
+            sb.Append(" ORDER BY ");
+            for (int i = 0; i < select.OrderByClause.Count; i++)
+            {
+                if (i > 0) sb.Append(", ");
+                var order = select.OrderByClause[i];
+                sb.Append(WitSqlExpressionSerializer.Serialize(order.Expression));
+                sb.Append(order.Descending ? " DESC" : " ASC");
+            }
+        }
+
+        // LIMIT clause
+        if (select.LimitCount != null)
+        {
+            sb.Append(" LIMIT ");
+            sb.Append(WitSqlExpressionSerializer.Serialize(select.LimitCount));
+            if (select.LimitOffset != null)
+            {
+                sb.Append(" OFFSET ");
+                sb.Append(WitSqlExpressionSerializer.Serialize(select.LimitOffset));
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// A query from its <c>SELECT</c> to its <c>HAVING</c>.
+    /// </summary>
+    private static void AppendSelect(StringBuilder sb, WitSqlStatementSelect select)
+    {
         sb.Append("SELECT ");
 
         if (select.IsDistinct)
@@ -98,33 +144,6 @@ public static class WitSqlStatementSerializer
             sb.Append(" HAVING ");
             sb.Append(WitSqlExpressionSerializer.Serialize(select.HavingClause));
         }
-
-        // ORDER BY clause
-        if (select.OrderByClause != null && select.OrderByClause.Count > 0)
-        {
-            sb.Append(" ORDER BY ");
-            for (int i = 0; i < select.OrderByClause.Count; i++)
-            {
-                if (i > 0) sb.Append(", ");
-                var order = select.OrderByClause[i];
-                sb.Append(WitSqlExpressionSerializer.Serialize(order.Expression));
-                sb.Append(order.Descending ? " DESC" : " ASC");
-            }
-        }
-
-        // LIMIT clause
-        if (select.LimitCount != null)
-        {
-            sb.Append(" LIMIT ");
-            sb.Append(WitSqlExpressionSerializer.Serialize(select.LimitCount));
-            if (select.LimitOffset != null)
-            {
-                sb.Append(" OFFSET ");
-                sb.Append(WitSqlExpressionSerializer.Serialize(select.LimitOffset));
-            }
-        }
-
-        return sb.ToString();
     }
 
     private static string SerializeSelectItem(ClauseSelectItem item)

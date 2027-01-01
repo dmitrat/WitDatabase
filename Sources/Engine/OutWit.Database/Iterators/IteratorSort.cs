@@ -68,6 +68,26 @@ public sealed class IteratorSort : IteratorBase
         return 0;
     }
 
+    /// <summary>
+    /// Sorts the rows, and says what went wrong in the words of what went wrong.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="List{T}.Sort(Comparison{T})"/> wraps whatever a comparison throws in a sentence about
+    /// two elements of an array. The reason, such as a column that is not there, is one level in, where
+    /// nobody sees it.
+    /// </remarks>
+    private void Sort(List<WitSqlRow> rows)
+    {
+        try
+        {
+            rows.Sort(CompareRows);
+        }
+        catch (InvalidOperationException e) when (e.InnerException is { } reason)
+        {
+            throw new InvalidOperationException($"ORDER BY: {reason.Message}", reason);
+        }
+    }
+
     #endregion
 
     #region IResultIterator
@@ -84,7 +104,7 @@ public sealed class IteratorSort : IteratorBase
             rows.Add(m_source.Current);
         }
 
-        rows.Sort(CompareRows);
+        Sort(rows);
         m_sortedRows = rows;
         m_position = -1;
     }

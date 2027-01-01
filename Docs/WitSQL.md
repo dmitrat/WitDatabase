@@ -580,12 +580,23 @@ they are written after — there is no way to attach one to an arm without paren
 SELECT Kind FROM Current UNION ALL SELECT Kind FROM Archive ORDER BY Kind LIMIT 10;
 ```
 
+Parentheses give an arm an order and a limit of its own, and what stands inside them is carried out
+first:
+
+```sql
+-- the newest five of each
+(SELECT Id, Stamp FROM Current ORDER BY Stamp DESC LIMIT 5)
+UNION ALL
+(SELECT Id, Stamp FROM Archive ORDER BY Stamp DESC LIMIT 5)
+ORDER BY Stamp DESC;
+```
+
 `DISTINCT` is the exception and belongs to the arm it is written in: `SELECT DISTINCT a FROM t UNION
 ALL SELECT b FROM u` de-duplicates the first arm only, which is what standard SQL says.
 
 The ordering clause may only name a **result column or its position** — after a union there is no
 source row left to evaluate an expression against, and naming a column the result does not have is
-refused with the available columns listed.
+refused with the available columns listed. The columns are called what the **first** arm calls them.
 
 #### Comparing text with a typed column
 
@@ -1115,6 +1126,9 @@ SELECT ... INTERSECT SELECT ...
 -- Difference
 SELECT ... EXCEPT SELECT ...
 ```
+
+Several of them are carried out **from left to right**, as in SQLite. PostgreSQL and SQL Server take
+`INTERSECT` before the other two; write parentheses where the order matters.
 
 **Example:**
 

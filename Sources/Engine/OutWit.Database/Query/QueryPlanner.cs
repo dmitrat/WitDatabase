@@ -66,37 +66,6 @@ public sealed partial class QueryPlanner
         // Register CTE definitions if present
         RegisterCteDefinitions(select);
 
-        // A VALUES query has its rows written out rather than read from anywhere, so it short-cuts
-        // every step below - there is no source to build, nothing to filter and nothing to group.
-        // ORDER BY and LIMIT still apply, which is why they are re-applied rather than skipped.
-        if (select.ValuesRows is { } valuesRows)
-        {
-            IResultIterator values = new IteratorValues(valuesRows, m_context);
-            values = ApplyOrderByClause(values, select.OrderByClause);
-            return ApplyLimitClause(values, select.LimitCount, select.LimitOffset);
-        }
-
-        // Try optimized path for simple COUNT(*) without WHERE
-        if (TryOptimizeSimpleCountStar(select, out var optimizedIterator))
-        {
-            return optimizedIterator!;
-        }
-
-        // Try optimized path for simple MIN/MAX on indexed column
-        if (TryOptimizeSimpleMinMax(select, out optimizedIterator))
-        {
-            return optimizedIterator!;
-        }
-
-        // Build base iterator from FROM clause (with optimization)
-        var iterator = CreateSourceIterator(select);
-
-        // Apply WHERE filter (predicates not handled by index)
-        iterator = ApplyWhereClause(iterator, select.WhereClause, select);
-
-        // Apply FOR UPDATE/SHARE locking (before aggregation/ordering)
-        iterator = ApplyLockingClause(iterator, select);
-
         // A trailing ORDER BY, LIMIT and OFFSET belong to the WHOLE set expression, not to the arm
         // they are written after - there is no way to attach one to an arm without parentheses. They
         // were applied inside the branch below and the union was then wrapped around them, so a
@@ -108,15 +77,7 @@ public sealed partial class QueryPlanner
         // already did.
         var setOperationFollows = select.SetOperations is { Count: > 0 };
 
-        // Handle aggregation vs non-aggregation paths
-        if (IsAggregateQuery(select))
-        {
-            iterator = PlanAggregateQuery(iterator, select, setOperationFollows);
-        }
-        else
-        {
-            iterator = PlanNonAggregateQuery(iterator, select, setOperationFollows);
-        }
+        var iterator = PlanFirstArm(select, setOperationFollows);
 
         if (!setOperationFollows)
             return iterator;
@@ -133,6 +94,56 @@ public sealed partial class QueryPlanner
         iterator = ApplyOrderByClause(iterator, select.OrderByClause);
 
         return ApplyLimitClause(iterator, select.LimitCount, select.LimitOffset);
+    }
+
+    /// <summary>
+    /// Plans a query without the set operations that follow it.
+    /// </summary>
+    /// <param name="select">The query.</param>
+    /// <param name="setOperationFollows">
+    /// Whether any do. The <c>ORDER BY</c>, <c>LIMIT</c> and <c>OFFSET</c> are then the combined
+    /// result's, and <see cref="Plan"/> applies them. EVERY way out of here has to ask: the short ones
+    /// did not, and <c>SELECT COUNT(*) FROM T UNION ALL SELECT 9</c> answered with its first row alone.
+    /// </param>
+    private IResultIterator PlanFirstArm(WitSqlStatementSelect select, bool setOperationFollows)
+    {
+        // A VALUES query has its rows written out rather than read from anywhere, so it short-cuts
+        // every step below - there is no source to build, nothing to filter and nothing to group.
+        // ORDER BY and LIMIT still apply, which is why they are re-applied rather than skipped.
+        if (select.ValuesRows is { } valuesRows)
+        {
+            IResultIterator values = new IteratorValues(valuesRows, m_context);
+
+            if (setOperationFollows)
+                return values;
+
+            values = ApplyOrderByClause(values, select.OrderByClause);
+            return ApplyLimitClause(values, select.LimitCount, select.LimitOffset);
+        }
+
+        // Try optimized path for simple COUNT(*) without WHERE, and then for simple MIN/MAX on an
+        // indexed column. One row needs no ordering, but LIMIT 0 and OFFSET 1 leave nothing of it.
+        if (TryOptimizeSimpleCountStar(select, out var optimizedIterator)
+            || TryOptimizeSimpleMinMax(select, out optimizedIterator))
+        {
+            return setOperationFollows
+                ? optimizedIterator!
+                : ApplyLimitClause(optimizedIterator!, select.LimitCount, select.LimitOffset);
+        }
+
+        // Build base iterator from FROM clause (with optimization)
+        var iterator = CreateSourceIterator(select);
+
+        // Apply WHERE filter (predicates not handled by index)
+        iterator = ApplyWhereClause(iterator, select.WhereClause, select);
+
+        // Apply FOR UPDATE/SHARE locking (before aggregation/ordering)
+        iterator = ApplyLockingClause(iterator, select);
+
+        // Handle aggregation vs non-aggregation paths
+        return IsAggregateQuery(select)
+            ? PlanAggregateQuery(iterator, select, setOperationFollows)
+            : PlanNonAggregateQuery(iterator, select, setOperationFollows);
     }
 
     #endregion
@@ -588,14 +599,15 @@ public sealed partial class QueryPlanner
                 iterator = new IteratorHideGroupingKeys(iterator, selectList.Count);
         }
 
+        // DISTINCT (after aggregation). NOT deferred: SQL puts a SELECT DISTINCT on the arm it is
+        // written in, not on the set expression. And BEFORE the limit, as in the two paths below:
+        // the other way round, a limit of n returned fewer than n distinct rows.
+        iterator = ApplyDistinct(iterator, select.IsDistinct);
+
         // LIMIT/OFFSET - the union's, when there is one, so Plan applies it after the arms are
         // combined rather than to this one alone.
         if (!setOperationFollows)
             iterator = ApplyLimitClause(iterator, select.LimitCount, select.LimitOffset);
-
-        // DISTINCT (after aggregation). NOT deferred: SQL puts a SELECT DISTINCT on the arm it is
-        // written in, not on the set expression.
-        iterator = ApplyDistinct(iterator, select.IsDistinct);
 
         return iterator;
     }
