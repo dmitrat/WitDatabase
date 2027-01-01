@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using OutWit.Common.MVVM.Commands;
 using OutWit.Database.AdoNet;
+using OutWit.Database.Studio.Models;
 using OutWit.Database.Studio.Services;
 using OutWit.Database.Studio.Tests.Helpers;
 using OutWit.Database.Studio.ViewModels;
@@ -51,6 +52,29 @@ public class OpenDatabaseScenarioTests
     #endregion
 
     #region Tests
+
+    /// <summary>
+    /// Why the last open failed, and nothing once one has succeeded.
+    /// </summary>
+    [Test]
+    public async Task AnOpenThatSucceedsForgetsTheFailureBeforeItTest()
+    {
+        var path = Path.Combine(m_root, "damaged.witdb");
+
+        await File.WriteAllTextAsync(path, new string('x', 20_000));
+
+        using var session = new DatabaseSession(new ConnectionInfo { FilePath = path },
+            NullLogger<DatabaseSession>.Instance);
+
+        Assert.That(await session.OpenAsync(), Is.False, "the file is no database");
+        Assert.That(session.LastError, Is.Not.Null);
+
+        File.Delete(path);
+        StudioFixture.CreateDatabaseOnDisk(path);
+
+        Assert.That(await session.OpenAsync(), Is.True);
+        Assert.That(session.LastError, Is.Null);
+    }
 
     [Test]
     public async Task OpeningADatabaseFromTheMenuLoadsItsSchemaTest()

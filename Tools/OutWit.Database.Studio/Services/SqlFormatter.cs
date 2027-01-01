@@ -1,5 +1,6 @@
 using System.Text;
 using OutWit.Database.Parser;
+using OutWit.Database.Parser.Analysis;
 using OutWit.Database.Parser.Serializers;
 using OutWit.Database.Parser.Statements;
 
@@ -27,7 +28,7 @@ public enum FormatSkipReason
     /// <summary>The parser cannot write this kind of statement back out.</summary>
     CannotBeSerialized,
 
-    /// <summary>Serializing and re-parsing does not give the same statement back.</summary>
+    /// <summary>What the serializer wrote, read back, is not the statement the user wrote.</summary>
     NoRoundTrip
 }
 
@@ -59,8 +60,12 @@ public sealed record FormattedScript(
 /// - <b>DDL cannot be rendered at all.</b> The serializer handles SELECT, INSERT, UPDATE, DELETE and
 ///   CALL and throws <c>NotSupportedException</c> for everything else - measured on
 ///   <c>CREATE TABLE</c>, <c>CREATE INDEX</c> and <c>EXPLAIN</c>. Those are left alone too.
-/// - <b>A round trip that is not stable is not a format.</b> Every rewritten statement is parsed again
-///   and re-serialized; unless that gives the same text, the original stands.
+/// - <b>Some parts of a query are not written at all.</b> The serializer says nothing of them: a
+///   <c>UNION</c>, a <c>WITH</c>, <c>FOR UPDATE</c>, <c>NULLS LAST</c>, <c>RETURNING</c> and
+///   <c>ON CONFLICT</c> come back as a shorter statement that parses. So the text about to replace the
+///   user's is parsed, and its tree is compared with the tree of <b>what the user wrote</b>; unless the
+///   two are the same, the original stands. Comparing the text with itself, which is what this did
+///   before, asks whether the serializer repeats itself, and it does, with the <c>UNION</c> gone.
 ///
 /// The result is a formatter that changes less than a rule-based one and cannot lose anything, which
 /// is the right side to be wrong on when the input is somebody's unsaved work.
@@ -170,14 +175,22 @@ public static class SqlFormatter
         if (canonical == null)
             return (null, FormatSkipReason.CannotBeSerialized);
 
-        // The round trip has to be stable, or the text that replaces the user's is not the same
-        // statement. A shape that fails this simply keeps the text it came in with.
-        var again = WitSql.TryParse(canonical);
+        var text = Layout(canonical);
 
-        if (!again.IsSuccess || again.Statements is not { Count: 1 } || TrySerialize(again.Statements[0]) != canonical)
-            return (null, FormatSkipReason.NoRoundTrip);
+        return Reads(text, parsed.Statements[0]) ? (text, null) : (null, FormatSkipReason.NoRoundTrip);
+    }
 
-        return (Layout(canonical), null);
+    /// <summary>
+    /// Whether the text, read back, is the statement the user wrote - all of it. A shape that fails
+    /// this keeps the text it came in with.
+    /// </summary>
+    private static bool Reads(string text, WitSqlStatement original)
+    {
+        var again = WitSql.TryParse(text);
+
+        return again.IsSuccess
+            && again.Statements is { Count: 1 }
+            && WitSqlTrees.SameIgnoringPositions(original, again.Statements[0]);
     }
 
     private static string? TrySerialize(WitSqlStatement statement)

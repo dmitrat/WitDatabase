@@ -137,6 +137,64 @@ public class SqlFormatterTests
             "the subquery must not be replaced by the serializer's placeholder for one");
     }
 
+    /// <summary>
+    /// What the serializer does not write, and does not say that it does not. Each of these came back
+    /// as a shorter statement that parses, was compared with itself, found equal, and replaced the
+    /// user's text with "formatted" in the status bar.
+    /// </summary>
+    [TestCase("select Id from Orders union select Id from Customers;")]
+    [TestCase("select Id from Orders union all select Id from Customers order by Id;")]
+    [TestCase("select Id from Orders except select OrderId from Returned;")]
+    [TestCase("(select 1 union select 2) except select 3;")]
+    [TestCase("with Big as (select Id from Orders where Total > 100) select Id from Big;")]
+    [TestCase("with Big as (select Id from Orders where Total > 100) (select Id from Big);")]
+    [TestCase("with recursive N(x) as (select 1 union all select x + 1 from N where x < 5) select x from N;")]
+    [TestCase("select * from Accounts where Id = 1 for update;")]
+    [TestCase("values (1, 'a'), (2, 'b');")]
+    [TestCase("select Id from Orders order by Total desc nulls last limit 10;")]
+    [TestCase("select Id from Orders offset 5;")]
+    [TestCase("insert into A (Id) values (1) returning Id;")]
+    [TestCase("insert into A (Id, N) values (1, 2) on conflict (Id) do update set N = 3;")]
+    [TestCase("insert or replace into A (Id) values (1);")]
+    [TestCase("update A set N = 1 from B where A.Id = B.Id;")]
+    [TestCase("update A set N = 1 where Id = 1 returning N;")]
+    [TestCase("delete from A using B where A.Id = B.Id;")]
+    [TestCase("delete from A where Id = 1 returning Id;")]
+    [TestCase("select [A B], \"order\" from [My Table];")]
+    public void AStatementThatWouldLoseAPartIsLeftAloneTest(string original)
+    {
+        var result = SqlFormatter.Format(original);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Text, Is.EqualTo(original));
+            Assert.That(result.Formatted, Is.Zero, "and it does not say that it was formatted");
+            Assert.That(result.Skipped, Is.EqualTo(1));
+            Assert.That(result.Reasons, Is.EqualTo(new[] { FormatSkipReason.NoRoundTrip }));
+        });
+    }
+
+    /// <summary>
+    /// The control: refusing everything would pass the case above.
+    /// </summary>
+    [TestCase("select distinct Id, Total as T from Orders o where Total > 1 and Status is not null;")]
+    [TestCase("select Id, row_number() over (partition by CustomerId order by Total desc) as R from Orders;")]
+    [TestCase("select count(distinct CustomerId) from Orders having count(*) > 1;")]
+    [TestCase("select case when Total > 100 then 'big' else 'small' end as Size from Orders limit 5, 10;")]
+    [TestCase("insert into A (Id) select Id from B where N in (1, 2);")]
+    [TestCase("update A as x set N = N + 1 where x.Id = @id;")]
+    [TestCase("delete from A where Name like 'a%';")]
+    public void AStatementWrittenWholeIsFormattedTest(string original)
+    {
+        var result = SqlFormatter.Format(original);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Formatted, Is.EqualTo(1), string.Join(", ", result.Reasons));
+            Assert.That(result.Text, Is.Not.EqualTo(original));
+        });
+    }
+
     [Test]
     public void AnEmptyScriptIsNotAnErrorTest()
     {

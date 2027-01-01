@@ -325,29 +325,35 @@ public static partial class DdlWriter
     /// Takes one layer of brackets off a condition the user may have written them into, so the writer
     /// does not produce ((x)).
     /// </summary>
-    private static string Unbracket(string condition)
+    public static string Unbracket(string condition)
     {
         var text = condition.Trim();
 
-        if (text.Length > 1 && text[0] == '(' && text[^1] == ')' && Balanced(text[1..^1]))
-            return text[1..^1].Trim();
-
-        return text;
+        return IsInOnePairOfBrackets(text) ? text[1..^1].Trim() : text;
     }
 
-    private static bool Balanced(string text)
+    /// <summary>
+    /// Whether the first bracket is closed by the last one. <c>(a) AND (b)</c> begins with a bracket
+    /// and ends with one too, and they are not a pair. Counted in tokens, because a bracket inside a
+    /// string closes nothing.
+    /// </summary>
+    private static bool IsInOnePairOfBrackets(string text)
     {
+        var tokens = SqlLexer.Tokenize(text);
         var depth = 0;
 
-        foreach (var c in text)
+        for (var i = 0; i < tokens.Count; i++)
         {
-            if (c == '(')
+            if (tokens[i].Is("("))
                 depth++;
-            else if (c == ')' && --depth < 0)
-                return false;
+            else if (tokens[i].Is(")"))
+                depth--;
+
+            if (depth <= 0)
+                return depth == 0 && i > 0 && i == tokens.Count - 1;
         }
 
-        return depth == 0;
+        return false;
     }
 
     private static string Indent(string body) =>

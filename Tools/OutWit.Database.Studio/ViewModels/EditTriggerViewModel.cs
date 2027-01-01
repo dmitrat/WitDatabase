@@ -65,7 +65,13 @@ public class EditTriggerViewModel : ViewModelBase<ApplicationViewModel>
             Event = Existing.Event;
             UpdateColumnsText = string.Join(", ", Existing.UpdateColumns);
             ForEachRow = Existing.IsRowTrigger;
-            Condition = Trim(Existing.Condition);
+
+            // By the writer's own rule, which puts the brackets back: two rules for one pair disagreed
+            // about (a) AND (b), where the first bracket and the last are not a pair.
+            Condition = string.IsNullOrWhiteSpace(Existing.Condition)
+                ? null
+                : DdlWriter.Unbracket(Existing.Condition);
+
             Body = Existing.Body ?? string.Empty;
         }
         else
@@ -259,16 +265,6 @@ public class EditTriggerViewModel : ViewModelBase<ApplicationViewModel>
         return UpdateColumnsText
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .ToList();
-    }
-
-    private static string? Trim(string? condition)
-    {
-        if (string.IsNullOrWhiteSpace(condition))
-            return null;
-
-        var text = condition.Trim();
-
-        return text.Length > 1 && text[0] == '(' && text[^1] == ')' ? text[1..^1].Trim() : text;
     }
 
     #endregion

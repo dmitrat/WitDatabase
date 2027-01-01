@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### A query is placed where it begins, and a `WITH` before brackets is kept
+
+- **`Line` and `Column` of a parsed query are those of its first word.** For a query with a `WITH`, or with a
+  bracket in front, they were those of the first `SELECT` inside. Studio cuts a script by these places, so it
+  sent the engine such a query without its `WITH`.
+- **`WITH Big AS (...) (SELECT Id FROM Big)` and `WITH Big AS (...) VALUES (...)` see what the `WITH` defines.**
+  The definitions were dropped, and the answer was "Table 'Big' not found".
+
 ### IndexedDB: a database of indexes opens again on the next visit
 
 `IndexedDbIndexInterop` could not open its database once the page had been loaded anew: the script asked for

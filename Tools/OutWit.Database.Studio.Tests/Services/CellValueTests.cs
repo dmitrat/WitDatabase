@@ -102,8 +102,29 @@ public class CellValueTests
         var guid = Guid.Parse("6f9619ff-8b86-d011-b42d-00c04fc964ff");
 
         Assert.That(CellValue.Display(guid), Is.EqualTo("6f96…4ff"));
-        Assert.That(CellValue.Full(guid), Does.Contain("6f9619ff-8b86-d011-b42d-00c04fc964ff")
-            .Or.EqualTo("6f96…4ff"));
+        Assert.That(CellValue.Full(guid), Is.EqualTo("6f9619ff-8b86-d011-b42d-00c04fc964ff"));
+    }
+
+    [Test]
+    public void ALongBlobIsWholeInTheViewerTest()
+    {
+        var bytes = new byte[5000];
+        bytes[^1] = 0xAB;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(CellValue.Full(bytes), Does.Contain("AB").And.Not.Contain("more bytes"));
+            Assert.That(CellValue.Hex(bytes), Does.Contain("904 more bytes"), "a dump cut at its limit says so");
+        });
+    }
+
+    [TestCase("first\u2028second")]
+    [TestCase("first\u2029second")]
+    [TestCase("first\u0085second")]
+    [TestCase("first\r\nsecond")]
+    public void EveryLineEndBecomesAMarkTest(string text)
+    {
+        Assert.That(CellValue.Display(text), Is.EqualTo("first ¶ second"));
     }
 
     #endregion

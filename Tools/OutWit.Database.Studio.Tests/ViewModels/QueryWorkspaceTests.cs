@@ -185,6 +185,31 @@ public class QueryWorkspaceTests
         Assert.That(m_tab.SyntaxErrorMessage, Is.Null);
     }
 
+    /// <summary>
+    /// The engine reports the name without its quotes, and the text has them. The name is underlined
+    /// and not the quote in front of it, and a correction leaves the quotes where they are.
+    /// </summary>
+    [TestCase("SELECT Id FROM \"Ordres\"", "SELECT Id FROM \"Orders\"")]
+    [TestCase("SELECT Id FROM [Ordres]", "SELECT Id FROM [Orders]")]
+    [TestCase("SELECT Id FROM `Ordres`", "SELECT Id FROM `Orders`")]
+    public async Task AMissingNameInQuotesIsUnderlinedAndCorrectedInsideThemTest(string typed, string corrected)
+    {
+        m_tab.SqlText = typed;
+
+        await m_tab.ExecuteSqlAsync(m_tab.SqlText);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(m_tab.ErrorLine, Is.EqualTo(1));
+            Assert.That(m_tab.ErrorColumn, Is.EqualTo(typed.IndexOf("Ordres", StringComparison.Ordinal)));
+            Assert.That(m_tab.ErrorLength, Is.EqualTo("Ordres".Length));
+        });
+
+        m_tab.ApplySuggestionCommand.Execute(null);
+
+        Assert.That(m_tab.SqlText, Is.EqualTo(corrected));
+    }
+
     [Test]
     public async Task AMissingColumnIsFoundTooTest()
     {

@@ -146,7 +146,7 @@ public static class SqlCompletion
 
             if (owner is { Kind: SqlTokenKind.Word or SqlTokenKind.QuotedName })
             {
-                var name = Unquote(owner.Value.Text);
+                var name = SqlLexer.Unquote(owner.Value.Text);
                 var resolved = scope.TryGetValue(name, out var table) ? table : name;
 
                 return new SqlCompletionContext(SqlCompletionTarget.Members, prefix, replaceFrom, resolved, scope);
@@ -391,20 +391,19 @@ public static class SqlCompletion
             if (nameToken.Kind is not (SqlTokenKind.Word or SqlTokenKind.QuotedName))
                 continue;
 
-            var table = Unquote(nameToken.Text);
+            var table = SqlLexer.Unquote(nameToken.Text);
             scope[table] = table;
 
             // FROM Orders o, FROM Orders AS o - and nothing else counts as an alias, so a following
             // WHERE or JOIN cannot be mistaken for one.
             var next = i + 2 < words.Count ? words[i + 2] : default;
 
-            if (next.Kind == SqlTokenKind.Word && next.Is("AS") && i + 3 < words.Count)
+            if (next.Is("AS") && i + 3 < words.Count)
                 next = words[i + 3];
-            else if (next.Kind != SqlTokenKind.Word || IsClauseWord(next))
-                continue;
 
-            if (next.Kind == SqlTokenKind.Word && !IsClauseWord(next))
-                scope[Unquote(next.Text)] = table;
+            // A name in quotes is an alias whatever it says: [Order] is no clause.
+            if (next.Kind == SqlTokenKind.QuotedName || (next.Kind == SqlTokenKind.Word && !IsClauseWord(next)))
+                scope[SqlLexer.Unquote(next.Text)] = table;
         }
 
         return scope;
@@ -416,20 +415,6 @@ public static class SqlCompletion
             || token.Is("RIGHT") || token.Is("FULL") || token.Is("CROSS") || token.Is("ON")
             || token.Is("GROUP") || token.Is("ORDER") || token.Is("HAVING") || token.Is("LIMIT")
             || token.Is("SET") || token.Is("VALUES") || token.Is("SELECT") || token.Is("AS");
-    }
-
-    private static string Unquote(string name)
-    {
-        if (name.Length < 2)
-            return name;
-
-        return name[0] switch
-        {
-            '"' when name[^1] == '"' => name[1..^1],
-            '[' when name[^1] == ']' => name[1..^1],
-            '`' when name[^1] == '`' => name[1..^1],
-            _ => name
-        };
     }
 
     private static SqlCompletionContext Empty(int caret)

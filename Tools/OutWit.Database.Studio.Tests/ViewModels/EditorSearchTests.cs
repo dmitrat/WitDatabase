@@ -259,6 +259,28 @@ public class EditorSearchTests
     }
 
     /// <summary>
+    /// A Replace All that finds nothing wrote nothing, whatever the one before it did.
+    /// </summary>
+    [Test]
+    public void ReplaceAllThatFindsNothingSaysNoneTest()
+    {
+        var search = Tab.Search;
+
+        Tab.OpenSearch(replace: true);
+        search.Term = "Status";
+        search.Replacement = "State";
+
+        search.ReplaceAllCommand.Execute(null);
+
+        Assume.That(search.Replaced, Is.EqualTo(2));
+
+        search.Term = "Nothing like this";
+        search.ReplaceAllCommand.Execute(null);
+
+        Assert.That(search.Replaced, Is.Zero);
+    }
+
+    /// <summary>
     /// Replace is not offered while the band is only finding.
     /// </summary>
     [Test]

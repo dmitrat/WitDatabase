@@ -99,6 +99,19 @@ public sealed class WitSqlEngineCteTests : WitSqlEngineTestsBase
         Assert.That(rows.All(r => r["Status"].AsString() == "active"), Is.True);
     }
 
+    /// <summary>
+    /// Brackets around the query after the <c>WITH</c> change nothing. The definitions were dropped
+    /// there, and the answer was that the table was not found.
+    /// </summary>
+    [TestCase("WITH Active AS (SELECT Id FROM Orders WHERE Status = 'active') (SELECT Id FROM Active)", 3)]
+    [TestCase("WITH Active AS (SELECT Id FROM Orders WHERE Status = 'active') VALUES ((SELECT COUNT(*) FROM Active))", 1)]
+    public void CteBeforeBracketsOrValuesIsSeenTest(string sql, int rows)
+    {
+        InsertTestData();
+
+        Assert.That(m_engine.Query(sql), Has.Count.EqualTo(rows));
+    }
+
     [Test]
     public void SimpleCteWithFilterOnCteTest()
     {

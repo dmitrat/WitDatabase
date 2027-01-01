@@ -81,6 +81,19 @@ public class SqlCompletionTests
     }
 
     /// <summary>
+    /// An alias in quotes is an alias, with or without <c>AS</c>, and also when it is a word SQL uses.
+    /// </summary>
+    [TestCase("SELECT * FROM Orders AS [Ord] WHERE [Ord].")]
+    [TestCase("SELECT * FROM Orders AS \"Ord\" WHERE Ord.")]
+    [TestCase("SELECT * FROM Orders [Ord] WHERE [Ord].")]
+    [TestCase("SELECT * FROM Orders AS `Ord` WHERE `Ord`.")]
+    [TestCase("SELECT * FROM [Orders] AS [Order] WHERE [Order].")]
+    public void AnAliasInQuotesIsAnAliasTest(string sql)
+    {
+        Assert.That(Texts(SuggestAt(sql)), Is.EquivalentTo(new[] { "Id", "CustomerId", "Total", "Status" }));
+    }
+
+    /// <summary>
     /// The control that the dot means something: the same caret after a DIFFERENT alias has to give a
     /// different list, or the implementation is offering every column it has ever seen.
     /// </summary>

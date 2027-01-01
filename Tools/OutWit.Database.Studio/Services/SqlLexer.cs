@@ -176,6 +176,24 @@ public static class SqlLexer
     }
 
     /// <summary>
+    /// A name without the quotes it is written in: <c>"Orders"</c>, <c>[Orders]</c> and <c>`Orders`</c>
+    /// are all Orders. A name without quotes is given back as it is.
+    /// </summary>
+    public static string Unquote(string name)
+    {
+        if (name.Length < 2)
+            return name;
+
+        return name[0] switch
+        {
+            '"' when name[^1] == '"' => name[1..^1],
+            '[' when name[^1] == ']' => name[1..^1],
+            '`' when name[^1] == '`' => name[1..^1],
+            _ => name
+        };
+    }
+
+    /// <summary>
     /// The last token that starts at or before <paramref name="offset"/>, ignoring trivia. This is
     /// "the word behind the caret", which is what decides what completion offers.
     /// </summary>
