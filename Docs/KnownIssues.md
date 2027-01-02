@@ -1758,6 +1758,27 @@ affected, and neither is text without such characters.
 
 ---
 
+## 32. A statement that fails inside a transaction keeps the rows it had written
+
+> **OPEN.** Measured 2027-01-02.
+
+```sql
+CREATE TABLE T (Id BIGINT PRIMARY KEY, N INT UNIQUE);
+BEGIN;
+INSERT INTO T VALUES (1, 1), (2, 2), (3, 1);   -- UNIQUE constraint failed
+COMMIT;
+SELECT COUNT(*) FROM T;                        -- 2, where SQLite answers 0
+```
+
+Outside a transaction a statement is carried out whole or not at all. Inside one the rows before the one that
+failed stay, and a `COMMIT` keeps them. Roll back after an error, or set a savepoint before the statement.
+
+The same holds **outside** a transaction for a prepared statement (`engine.Prepare`, and a command on which
+`Prepare()` was called): it goes past the place that makes a statement whole. Nor is it committed by itself, so
+what it wrote reaches the file with the next commit or when the database is closed.
+
+---
+
 ## Verifying a fix
 
 WitAnalytics is a ready-made regression harness: its stats test fixture runs the
