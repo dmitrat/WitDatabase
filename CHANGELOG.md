@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### A new name reaches everything that says the old one
+
+- **`ALTER TABLE ... RENAME TO` keeps the triggers and the foreign keys.** The triggers of a renamed table did not fire
+  any more. The foreign keys that refer to it went on with the old name: a row of the other table could not be
+  written, and a row of the renamed one was deleted although others referred to it, so that a cascade did nothing and
+  orphans were left.
+- **`RENAME COLUMN` keeps the key, the foreign keys, the constraints and the computed columns.** After a rename of a
+  column of the primary key, of a generated key or of a foreign key the table took no more rows, and neither did a
+  table with a condition on the column. A computed column made of it could not be read.
+- **Views, triggers, functions and procedures follow.** A column that a view gives back keeps its name there, as in
+  PostgreSQL.
+- **`RENAME COLUMN` is refused** when there is no such column and when another one has the new name. It gave two
+  columns of one name.
+- **`DROP COLUMN` takes the unique constraints and the conditions built on the column with it.** They stayed, and the
+  table took no more rows. It is refused while a computed column is made of the column or a foreign key of another
+  table refers to it, and a refusal no longer costs the indexes, which were dropped before it was asked.
+
+**If a table or a column was renamed in 15.1.0 or before**, the file still holds the old name in those places. Nothing
+mends it by itself: write the foreign keys and triggers anew (`DROP CONSTRAINT` and `ADD CONSTRAINT`, `DROP TRIGGER`
+and `CREATE TRIGGER`).
+
 ### A name that is not there is refused, and a MERGE keeps the rules
 
 - **A statement that names a column the table does not have is refused.** `UPDATE T SET Nmae = 'x'` changed nothing

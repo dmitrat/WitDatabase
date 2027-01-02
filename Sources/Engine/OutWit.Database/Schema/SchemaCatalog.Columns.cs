@@ -1,6 +1,7 @@
 using OutWit.Common.Utils;
 using OutWit.Database.Definitions;
 using OutWit.Database.Types;
+using OutWit.Database.Parser.Analysis;
 using OutWit.Database.Parser.Expressions;
 
 namespace OutWit.Database.Schema;
@@ -56,26 +57,26 @@ public sealed partial class SchemaCatalog
             if (!m_tables.TryGetValue(tableName, out var table))
                 throw new InvalidOperationException($"Table '{tableName}' not found");
 
-            // Dropping a column the primary key is built from is refused rather than performed.
-            // It used to be accepted, leaving the key naming a column that no longer existed, and
-            // the next INSERT died with "Column 'Id' not found" - a table nothing could write to.
-            // Refusing is what SQLite does and is the only outcome that cannot corrupt the schema:
-            // silently rewriting a table's identity is not something a DROP COLUMN should decide.
-            if (table.PrimaryKey != null &&
-                table.PrimaryKey.Any(c => c.Equals(columnName, StringComparison.OrdinalIgnoreCase)))
+            if (ReasonColumnStays(table, columnName) is { } reason)
             {
                 throw new InvalidOperationException(
-                    $"Cannot drop column '{columnName}' from table '{tableName}': it is part of the primary key");
+                    $"Cannot drop column '{columnName}' from table '{tableName}': {reason}");
             }
 
             var newColumns = new List<DefinitionColumn>();
             int ordinal = 0;
             foreach (var column in table.Columns)
             {
-                if (!column.Name.Equals(columnName, StringComparison.OrdinalIgnoreCase))
-                {
-                    newColumns.Add(column.With(x => x.Ordinal, ordinal++));
-                }
+                if (column.Name.Equals(columnName, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var kept = column.With(x => x.Ordinal, ordinal++);
+
+                // A condition of another column that reads the dropped one is a condition of the table
+                if (Mentions(column.ResolveCheck(), columnName))
+                    kept = kept.With(x => x.Check, null).With(x => x.CheckExpression, null);
+
+                newColumns.Add(kept);
             }
 
             // Foreign keys built on the dropped column go with it. Leaving them behind is what made
@@ -88,10 +89,28 @@ public sealed partial class SchemaCatalog
                 .Where(constraint => !ReferencesColumn(constraint, columnName))
                 .ToList();
 
-            m_tables[tableName] = table
+            // So do the unique constraints and the conditions of the table. In 15.1.0 and before they
+            // stayed, and the table took no more rows.
+            var newUniqueConstraints = table.UniqueConstraints?
+                .Where(unique => !unique.Any(c => c.Equals(columnName, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+
+            var newTable = table
                 .With(x => x.Columns, newColumns)
                 .With(x => x.ForeignKeys, newForeignKeys)
-                .With(x => x.NamedConstraints, newNamedConstraints);
+                .With(x => x.NamedConstraints, newNamedConstraints)
+                .With(x => x.UniqueConstraints, newUniqueConstraints);
+
+            if (table.ResolveChecks().Any(check => Mentions(check, columnName)))
+            {
+                var newChecks = table.ResolveChecks().Where(check => !Mentions(check, columnName)).ToList();
+
+                newTable = newTable
+                    .With(x => x.Checks, newChecks)
+                    .With(x => x.CheckExpressions, null);
+            }
+
+            m_tables[tableName] = newTable;
 
             SaveSchema();
         }
@@ -99,6 +118,88 @@ public sealed partial class SchemaCatalog
         {
             m_lock.ExitWriteLock();
         }
+    }
+
+    /// <summary>
+    /// Why a column cannot be dropped, or null when it can.
+    /// </summary>
+    /// <remarks>
+    /// Dropping a column the primary key is built from was accepted once, leaving the key naming a
+    /// column that no longer existed, and the next INSERT died with "Column 'Id' not found" - a table
+    /// nothing could write to. Refusing is what SQLite does and is the only outcome that cannot corrupt
+    /// the schema: silently rewriting a table's identity is not something a DROP COLUMN should decide.
+    /// Nor should it take a column away from a computed one, or from another table's foreign key.
+    /// </remarks>
+    private string? ReasonColumnStays(DefinitionTable table, string columnName)
+    {
+        if (table.PrimaryKey?.Any(c => c.Equals(columnName, StringComparison.OrdinalIgnoreCase)) == true)
+            return "it is part of the primary key";
+
+        foreach (var column in table.Columns)
+        {
+            if (!column.Name.Equals(columnName, StringComparison.OrdinalIgnoreCase)
+                && Mentions(column.ResolveComputed(), columnName))
+            {
+                return $"the computed column '{column.Name}' is made of it";
+            }
+        }
+
+        foreach (var child in m_tables.Values)
+        {
+            var keys = (child.ForeignKeys ?? [])
+                .Concat(child.Columns.Where(column => column.ForeignKey is not null).Select(column => column.ForeignKey!))
+                .Concat((child.NamedConstraints ?? [])
+                    .Where(constraint => constraint.ForeignKey is not null)
+                    .Select(constraint => constraint.ForeignKey!));
+
+            foreach (var key in keys)
+            {
+                if (!key.ForeignTable.Equals(table.Name, StringComparison.OrdinalIgnoreCase)
+                    || key.ForeignColumns?.Any(c => c.Equals(columnName, StringComparison.OrdinalIgnoreCase)) != true)
+                {
+                    continue;
+                }
+
+                // A key of this table that goes with the column holds nothing back
+                if (ReferenceEquals(child, table)
+                    && key.Columns.Any(c => c.Equals(columnName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+
+                return $"a foreign key of table '{child.Name}' refers to it";
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Refuses to drop a column that something else is built on, before anything is changed for it.
+    /// </summary>
+    /// <param name="tableName">The table of the column.</param>
+    /// <param name="columnName">The column.</param>
+    /// <exception cref="InvalidOperationException">Thrown when the column has to stay.</exception>
+    public void CheckColumnCanBeDropped(string tableName, string columnName)
+    {
+        m_lock.EnterReadLock();
+        try
+        {
+            if (m_tables.TryGetValue(tableName, out var table) && ReasonColumnStays(table, columnName) is { } reason)
+            {
+                throw new InvalidOperationException(
+                    $"Cannot drop column '{columnName}' from table '{table.Name}': {reason}");
+            }
+        }
+        finally
+        {
+            m_lock.ExitReadLock();
+        }
+    }
+
+    private static bool Mentions(WitSqlExpression? expression, string columnName)
+    {
+        return WitSqlColumnReferences.Collect(expression).Contains(columnName);
     }
 
     /// <summary>
@@ -109,34 +210,11 @@ public sealed partial class SchemaCatalog
         if (constraint.Columns?.Any(c => c.Equals(columnName, StringComparison.OrdinalIgnoreCase)) == true)
             return true;
 
+        if (Mentions(constraint.ResolveCheck(), columnName))
+            return true;
+
         return constraint.ForeignKey?.Columns
             .Any(c => c.Equals(columnName, StringComparison.OrdinalIgnoreCase)) == true;
-    }
-
-    /// <summary>
-    /// Renames a column in a table.
-    /// </summary>
-    public void RenameColumn(string tableName, string oldColumnName, string newColumnName)
-    {
-        m_lock.EnterWriteLock();
-        try
-        {
-            if (!m_tables.TryGetValue(tableName, out var table))
-                throw new InvalidOperationException($"Table '{tableName}' not found");
-
-            var newColumns = table.Columns
-                .Select(column => column.Name.Equals(oldColumnName, StringComparison.OrdinalIgnoreCase)
-                    ? column.With(x => x.Name, newColumnName)
-                    : column)
-                .ToList();
-
-            m_tables[tableName] = table.With(x => x.Columns, newColumns);
-            SaveSchema();
-        }
-        finally
-        {
-            m_lock.ExitWriteLock();
-        }
     }
 
     /// <summary>

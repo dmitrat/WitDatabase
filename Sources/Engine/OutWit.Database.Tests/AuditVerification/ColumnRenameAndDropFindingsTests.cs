@@ -1,15 +1,14 @@
 namespace OutWit.Database.Tests.AuditVerification;
 
 /// <summary>
-/// Renaming or dropping a column leaves expressions that still name it, and the table stops working.
+/// Renaming or dropping a column left expressions that still named it, and the table stopped working.
 /// </summary>
 /// <remarks>
 /// <para>
 /// Found 2026-07-31 while auditing phase 8, and <b>measured against <c>main</c> at 8.0.0 to be
-/// pre-existing</b> - both behave identically there. Recorded rather than fixed, because the fix is
-/// a schema-rewrite question rather than a storage one: every stored expression that names the
-/// column has to be rewritten or the operation refused, which is the same decision <c>ADD COLUMN …
-/// PRIMARY KEY</c> faced in phase 7 and answered by refusing.
+/// pre-existing</b> - both behave identically there. Mended after 15.1.0: a rename is carried to
+/// everything in the catalogue that says the old name, and a dropped column takes its conditions with
+/// it. The rest of it is in <c>WitSqlEngineRenameTests</c>.
 /// </para>
 /// <para>
 /// Storing expressions as trees rather than as text neither caused this nor fixes it - the tree
@@ -25,12 +24,6 @@ public sealed class ColumnRenameAndDropFindingsTests : WitSqlEngineTestsBase
     #region RENAME COLUMN
 
     [Test]
-    [Ignore("CONFIRMED 2026-07-31 by execution, and pre-existing - main at 8.0.0 behaves identically. " +
-            "ALTER TABLE T RENAME COLUMN Age TO Years renames the column and leaves the column's CHECK " +
-            "condition naming Age. Every subsequent INSERT throws KeyNotFoundException 'Column Age not " +
-            "found', so the table cannot be written to at all. INFORMATION_SCHEMA still reports the " +
-            "check as '(Age >= 0)'. The rename must rewrite every stored expression that names the " +
-            "column, or be refused. engine, Schema/SchemaCatalog.Columns.cs RenameColumn")]
     public void RenamedColumnKeepsItsCheckWorkingTest()
     {
         m_engine.Execute("CREATE TABLE T (Id INT PRIMARY KEY, Age INT CHECK (Age >= 0))");
@@ -47,11 +40,6 @@ public sealed class ColumnRenameAndDropFindingsTests : WitSqlEngineTestsBase
     #region DROP COLUMN
 
     [Test]
-    [Ignore("CONFIRMED 2026-07-31 by execution, and pre-existing - main at 8.0.0 behaves identically. " +
-            "ALTER TABLE U DROP COLUMN A succeeds while a table-level CHECK still names A, and every " +
-            "subsequent INSERT throws KeyNotFoundException 'Column A not found'. Dropping a column must " +
-            "drop the constraints that depend on it, or be refused while they exist - PostgreSQL " +
-            "refuses without CASCADE. engine, Schema/SchemaCatalog.Columns.cs DropColumn")]
     public void DroppedColumnTakesTheChecksThatNeedItTest()
     {
         m_engine.Execute("CREATE TABLE U (Id INT PRIMARY KEY, A INT, B INT, CHECK (A > 0))");

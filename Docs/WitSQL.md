@@ -190,6 +190,18 @@ ALTER TABLE Users RENAME COLUMN Username TO Login;
 ALTER TABLE Users ALTER COLUMN Email SET NOT NULL;
 ```
 
+**A new name** of a table or a column reaches everything that says the old one: keys, unique constraints, indexes,
+the foreign keys of this table and of others, conditions, computed columns, triggers, views, functions and procedures.
+A column that a view gives back keeps its name there. A `SELECT *` gives the new one.
+
+**A dropped column** takes with it the indexes, the foreign keys, the unique constraints and the conditions that are
+built on it. It is refused while it is part of the primary key, while a computed column is made of it, and while a
+foreign key of another table refers to it. Triggers and views that name it are not looked at.
+
+In 15.1.0 and before a new name reached only the table or the column itself, its indexes in part, and the key
+generator. A file whose tables were renamed there keeps the old names where they are: the foreign keys and triggers
+have to be written anew.
+
 ### 2.4 CREATE INDEX
 
 ```sql

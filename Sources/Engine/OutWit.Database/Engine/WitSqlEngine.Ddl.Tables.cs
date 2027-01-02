@@ -179,10 +179,9 @@ public sealed partial class WitSqlEngine
         }
 
         m_schema.RenameTable(oldName, newName);
-        
-        // Invalidate cache for both old and new names
-        InvalidatePlanCacheForTable(oldName);
-        InvalidatePlanCacheForTable(newName);
+
+        // All of them: a plan over a view or with a subquery may read the table and not say so
+        InvalidatePlanCache();
     }
 
     #endregion
@@ -367,6 +366,9 @@ public sealed partial class WitSqlEngine
         var colOrdinal = table.GetOrdinal(columnName);
         if (colOrdinal < 0) return;
 
+        // Asked first: the indexes below are gone by the time the catalogue is changed
+        m_schema.CheckColumnCanBeDropped(tableName, columnName);
+
         // An index cannot outlive a column it is built on. The catalogue already drops the foreign
         // keys and named constraints on the column; the indexes used to stay, naming a column that no
         // longer existed, and survive a reopen. They go through DropIndex rather than being removed
@@ -374,8 +376,11 @@ public sealed partial class WitSqlEngine
         // that keeps its entries is adopted by the next index created under the same name.
         foreach (var index in m_schema.GetTableIndexes(tableName).ToList())
         {
-            if (index.Columns.Any(c => c.Equals(columnName, StringComparison.OrdinalIgnoreCase)))
+            if (index.ReferencedColumns().Contains(columnName)
+                || index.IncludeColumns?.Contains(columnName, StringComparer.OrdinalIgnoreCase) == true)
+            {
                 DropIndex(index.Name);
+            }
         }
 
         // Read and transform with the CURRENT definition, then re-serialize with the POST-drop one.
@@ -398,6 +403,7 @@ public sealed partial class WitSqlEngine
 
         var updatedTable = m_schema.GetTable(tableName)!;
         WriteMigratedRows(tableName, updatedTable, migratedRows);
+        InvalidatePlanCache();
     }
 
     #endregion
@@ -411,9 +417,13 @@ public sealed partial class WitSqlEngine
     /// <param name="oldColumnName">Current column name.</param>
     /// <param name="newColumnName">New column name.</param>
     /// <remarks>Column data is stored by ordinal, not by name - no data migration needed.</remarks>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when there is no such table or column, or another column has the new name.
+    /// </exception>
     public void RenameColumn(string tableName, string oldColumnName, string newColumnName)
     {
         m_schema.RenameColumn(tableName, oldColumnName, newColumnName);
+        InvalidatePlanCache();
     }
 
     #endregion
