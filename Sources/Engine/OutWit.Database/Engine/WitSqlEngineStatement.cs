@@ -274,8 +274,8 @@ public sealed class WitSqlEngineStatement : IDisposable
 
     private WitSqlResult ExecuteInternal(ContextExecution context, CancellationToken cancellationToken)
     {
-        if (m_database is WitSqlEngine engine)
-            engine.JoinTransaction();
+        var engine = m_database as WitSqlEngine;
+        engine?.JoinTransaction();
 
         var executor = new StatementExecutor(context);
 
@@ -284,7 +284,7 @@ public sealed class WitSqlEngineStatement : IDisposable
         {
             result?.Dispose();
             cancellationToken.ThrowIfCancellationRequested();
-            result = executor.Execute(statement);
+            result = engine?.ExecuteInTransaction(executor, statement) ?? executor.Execute(statement);
         }
 
         // The engine's own execute path publishes these after running; this one did not, so the

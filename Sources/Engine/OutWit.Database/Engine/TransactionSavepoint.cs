@@ -8,6 +8,7 @@ internal sealed class TransactionSavepoint
     #region Fields
 
     private readonly Dictionary<string, long> m_rowCounts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> m_rowIds = new(StringComparer.OrdinalIgnoreCase);
 
     #endregion
 
@@ -18,7 +19,7 @@ internal sealed class TransactionSavepoint
     /// </summary>
     /// <param name="name">The savepoint name.</param>
     /// <param name="indexPosition">How many index changes the transaction had made by then.</param>
-    /// <param name="schemaWrites">What <c>SchemaCatalog.SchemaWrites</c> was by then.</param>
+    /// <param name="schemaWrites">How many schema records the transaction had written by then.</param>
     public TransactionSavepoint(string name, int indexPosition, long schemaWrites)
     {
         Name = name;
@@ -41,11 +42,21 @@ internal sealed class TransactionSavepoint
     }
 
     /// <summary>
-    /// Forgets the rows counted: the transaction is back at this savepoint.
+    /// Notes that the row ID counter of a table has moved after this savepoint and before the next one.
+    /// </summary>
+    /// <param name="tableName">The table.</param>
+    public void MoveRowId(string tableName)
+    {
+        m_rowIds.Add(tableName);
+    }
+
+    /// <summary>
+    /// Forgets the rows counted and the counters moved: the transaction is back at this savepoint.
     /// </summary>
     public void ForgetRows()
     {
         m_rowCounts.Clear();
+        m_rowIds.Clear();
     }
 
     #endregion
@@ -63,7 +74,7 @@ internal sealed class TransactionSavepoint
     public int IndexPosition { get; }
 
     /// <summary>
-    /// How many times the catalogue had been written when the savepoint was created.
+    /// How many schema records the transaction had written when the savepoint was created.
     /// </summary>
     public long SchemaWrites { get; }
 
@@ -71,6 +82,12 @@ internal sealed class TransactionSavepoint
     /// Rows gained or lost per table since this savepoint and before the next one.
     /// </summary>
     public IReadOnlyDictionary<string, long> RowCounts => m_rowCounts;
+
+    /// <summary>
+    /// The tables whose row ID counter this session has moved since this savepoint and before the
+    /// next one.
+    /// </summary>
+    public IReadOnlyCollection<string> RowIds => m_rowIds;
 
     #endregion
 }

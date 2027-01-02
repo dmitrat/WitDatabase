@@ -165,7 +165,8 @@ public sealed partial class WitSqlEngine
         {
             txWithSavepoints.CreateSavepoint(name);
             
-            m_savepoints.Add(new TransactionSavepoint(name, m_indexChanges.Count, m_schema.SchemaWrites));
+            m_savepoints.Add(new TransactionSavepoint(
+                name, m_indexChanges.Count, m_schema.SchemaWritesOf(m_currentTransaction)));
         }
         else
         {
@@ -225,7 +226,7 @@ public sealed partial class WitSqlEngine
 
         var target = m_savepoints[position];
 
-        if (m_schema.SchemaWrites != target.SchemaWrites)
+        if (m_schema.SchemaWritesOf(m_currentTransaction!) != target.SchemaWrites)
         {
             // Something was created, altered or dropped since, and went into the transaction. Only
             // then: the dictionaries are shared, and this transaction may see an older state of them.
@@ -237,6 +238,9 @@ public sealed partial class WitSqlEngine
             {
                 foreach (var (tableName, delta) in savepoint.RowCounts)
                     m_schema.AdjustRowCountCache(tableName, -delta);
+
+                foreach (var tableName in savepoint.RowIds)
+                    m_schema.SettleRowId(tableName, m_currentTransaction!);
             }
         }
 
@@ -264,6 +268,9 @@ public sealed partial class WitSqlEngine
             {
                 foreach (var (tableName, delta) in savepoint.RowCounts)
                     previous.CountRows(tableName, delta);
+
+                foreach (var tableName in savepoint.RowIds)
+                    previous.MoveRowId(tableName);
             }
         }
 
@@ -279,6 +286,16 @@ public sealed partial class WitSqlEngine
     {
         if (m_savepoints.Count > 0)
             m_savepoints[^1].CountRows(tableName, delta);
+    }
+
+    /// <summary>
+    /// Notes that a table's row ID counter has moved, whether or not a row comes of it.
+    /// </summary>
+    /// <param name="tableName">The table whose counter has moved.</param>
+    private void MoveRowIdSinceSavepoint(string tableName)
+    {
+        if (m_savepoints.Count > 0)
+            m_savepoints[^1].MoveRowId(tableName);
     }
 
     #endregion

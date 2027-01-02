@@ -578,8 +578,18 @@ public sealed partial class WitSqlEngine
     /// <param name="tableName">The table name.</param>
     /// <param name="columnName">The column name.</param>
     /// <param name="notNull">True to set NOT NULL, false to drop it.</param>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when NOT NULL is set on a column that holds a NULL, or dropped on a column of the primary key.
+    /// </exception>
     public void SetColumnNotNull(string tableName, string columnName, bool notNull)
     {
+        if (!notNull && IsKeyColumn(tableName, columnName))
+        {
+            throw new InvalidOperationException(
+                $"Cannot drop NOT NULL on column '{columnName}' of table '{tableName}': it is part of the "
+                + "primary key, which holds no NULL");
+        }
+
         if (notNull)
         {
             // Validate no existing NULL values
@@ -615,6 +625,12 @@ public sealed partial class WitSqlEngine
         }
 
         m_schema.SetColumnNotNull(tableName, columnName, notNull);
+    }
+
+    private bool IsKeyColumn(string tableName, string columnName)
+    {
+        return m_schema.GetTable(tableName)?.Columns.Any(column =>
+            column.IsPrimaryKey && column.Name.Equals(columnName, StringComparison.OrdinalIgnoreCase)) == true;
     }
 
     #endregion
@@ -1030,6 +1046,8 @@ public sealed partial class WitSqlEngine
     /// <returns>The next auto-increment value.</returns>
     public long GetNextAutoIncrement(string tableName)
     {
+        MoveRowIdSinceSavepoint(tableName);
+
         // Pass the current transaction to avoid lock conflicts
         return m_schema.GetNextRowId(tableName, m_currentTransaction);
     }
@@ -1043,6 +1061,10 @@ public sealed partial class WitSqlEngine
     /// <param name="minValue">The minimum value the counter should be at.</param>
     public void EnsureAutoIncrementAtLeast(string tableName, long minValue)
     {
+        // Only where it moves: what another session has added to it is not this transaction's to write
+        if (m_savepoints.Count > 0 && m_schema.GetCurrentRowId(tableName) < minValue)
+            MoveRowIdSinceSavepoint(tableName);
+
         m_schema.EnsureRowIdAtLeast(tableName, minValue, m_currentTransaction);
     }
 

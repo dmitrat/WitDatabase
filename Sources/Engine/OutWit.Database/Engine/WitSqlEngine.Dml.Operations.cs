@@ -99,7 +99,7 @@ public sealed partial class WitSqlEngine
         // If no row ID found, generate one (use transaction if active)
         if (!hasRowId)
         {
-            rowId = m_schema.GetNextRowId(tableName, m_currentTransaction);
+            rowId = GetNextAutoIncrement(tableName);
         }
 
         var key = SchemaCatalog.CreateRowKey(tableName, rowId);
@@ -393,6 +393,7 @@ public sealed partial class WitSqlEngine
 
         // Reset auto-increment counter to 0
         m_schema.ResetRowId(tableName, 0, m_currentTransaction);
+        MoveRowIdSinceSavepoint(tableName);
         
         // Reset row count to 0
         m_schema.ResetRowCount(tableName, 0, m_currentTransaction);

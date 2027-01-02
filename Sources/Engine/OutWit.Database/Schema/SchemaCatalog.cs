@@ -56,7 +56,6 @@ public sealed partial class SchemaCatalog : IDisposable
     private readonly Dictionary<string, long> m_tableRowIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, long> m_tableRowCounts = new(StringComparer.OrdinalIgnoreCase);
     private ulong m_globalRowVersion;
-    private long m_schemaWrites;
     private bool m_disposed;
 
     #endregion
@@ -105,15 +104,6 @@ public sealed partial class SchemaCatalog : IDisposable
     }
 
     /// <summary>
-    /// How many times a schema record has been written or deleted since the catalogue was made.
-    /// </summary>
-    /// <remarks>
-    /// Asked by a session that returns to a savepoint: if the number has not moved, the dictionaries
-    /// cannot hold anything the transaction has just given up.
-    /// </remarks>
-    internal long SchemaWrites => Interlocked.Read(ref m_schemaWrites);
-
-    /// <summary>
     /// Writes a schema record through the caller's open transaction when there is one.
     /// </summary>
     /// <remarks>
@@ -140,8 +130,6 @@ public sealed partial class SchemaCatalog : IDisposable
     /// </remarks>
     private void PutSchemaRecord(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value)
     {
-        Interlocked.Increment(ref m_schemaWrites);
-
         var transaction = m_ambientTransaction.Value;
 
         // The ambient transaction when the caller did not name one: a DML path passes the engine's
@@ -153,6 +141,7 @@ public sealed partial class SchemaCatalog : IDisposable
         if (transaction != null)
         {
             transaction.Put(key, value);
+            CountSchemaWrite(transaction);
             return;
         }
 
@@ -201,13 +190,12 @@ public sealed partial class SchemaCatalog : IDisposable
     /// </summary>
     private void DeleteSchemaRecord(ReadOnlySpan<byte> key)
     {
-        Interlocked.Increment(ref m_schemaWrites);
-
         var transaction = m_ambientTransaction.Value;
 
         if (transaction != null)
         {
             transaction.Delete(key);
+            CountSchemaWrite(transaction);
             return;
         }
 
@@ -480,11 +468,7 @@ public sealed partial class SchemaCatalog : IDisposable
 
     private void SaveTableRowId(string tableName, long rowId, ITransaction? transaction)
     {
-        // Build key: "$schema:_rowid:{tableName}"
-        var tableNameBytes = Encoding.UTF8.GetBytes(tableName);
-        var keyBytes = new byte[ROWID_PREFIX_BYTES.Length + tableNameBytes.Length];
-        ROWID_PREFIX_BYTES.CopyTo(keyBytes, 0);
-        tableNameBytes.CopyTo(keyBytes, ROWID_PREFIX_BYTES.Length);
+        var keyBytes = RowIdKey(tableName);
 
         Span<byte> rowIdBytes = stackalloc byte[8];
         System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(rowIdBytes, rowId);
@@ -513,12 +497,22 @@ public sealed partial class SchemaCatalog : IDisposable
             transaction.Put(keyBytes.AsSpan(), rowIdBytes);
     }
 
-    private void LoadTableRowId(string tableName)
+    /// <summary>
+    /// The key of the record that holds a table's row ID counter: "$schema:_rowid:{tableName}".
+    /// </summary>
+    private static byte[] RowIdKey(string tableName)
     {
         var tableNameBytes = Encoding.UTF8.GetBytes(tableName);
         var keyBytes = new byte[ROWID_PREFIX_BYTES.Length + tableNameBytes.Length];
         ROWID_PREFIX_BYTES.CopyTo(keyBytes, 0);
         tableNameBytes.CopyTo(keyBytes, ROWID_PREFIX_BYTES.Length);
+
+        return keyBytes;
+    }
+
+    private void LoadTableRowId(string tableName)
+    {
+        var keyBytes = RowIdKey(tableName);
 
         var rowIdData = GetSchemaRecord(keyBytes.AsSpan());
         if (rowIdData != null && rowIdData.Length == 8)
@@ -529,12 +523,7 @@ public sealed partial class SchemaCatalog : IDisposable
 
     private void DeleteTableRowId(string tableName)
     {
-        var tableNameBytes = Encoding.UTF8.GetBytes(tableName);
-        var keyBytes = new byte[ROWID_PREFIX_BYTES.Length + tableNameBytes.Length];
-        ROWID_PREFIX_BYTES.CopyTo(keyBytes, 0);
-        tableNameBytes.CopyTo(keyBytes, ROWID_PREFIX_BYTES.Length);
-
-        DeleteSchemaRecord(keyBytes.AsSpan());
+        DeleteSchemaRecord(RowIdKey(tableName));
         m_tableRowIds.Remove(tableName);
     }
 
