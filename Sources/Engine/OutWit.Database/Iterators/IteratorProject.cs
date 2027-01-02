@@ -123,6 +123,10 @@ public sealed class IteratorProject : IteratorBase
             
             // Binary operations
             WitSqlExpressionBinary { Operator: var op } when IsComparisonOperator(op) => WitSqlType.Boolean,
+            // 8 / 2 is an integer and 7 / 2 is not
+            WitSqlExpressionBinary { Operator: BinaryOperatorType.Divide, Left: var left, Right: var right }
+                when InferArithmeticResultType(InferColumnType(left, sourceSchema), InferColumnType(right, sourceSchema)) == WitSqlType.Integer
+                => WitSqlType.Real,
             WitSqlExpressionBinary { Operator: var op, Left: var left, Right: var right } when IsArithmeticOperator(op) 
                 => InferArithmeticResultType(InferColumnType(left, sourceSchema), InferColumnType(right, sourceSchema)),
             
@@ -257,7 +261,7 @@ public sealed class IteratorProject : IteratorBase
             "NEWGUID" or "NEWUUID" or "UUID" => WitSqlType.Guid,
             
             // Boolean functions
-            "ISNULL" or "IFNULL" or "NVL" or "COALESCE" => func.Arguments?.Count > 0 
+            "ISNULL" or "IFNULL" or "NVL" or "COALESCE" or "NULLIF" => func.Arguments?.Count > 0 
                 ? InferColumnType(func.Arguments[0], sourceSchema) 
                 : WitSqlType.Text,
             
@@ -271,6 +275,13 @@ public sealed class IteratorProject : IteratorBase
                 ? InferColumnType(func.Arguments[0], sourceSchema) 
                 : WitSqlType.Text,
             "GROUP_CONCAT" or "STRING_AGG" => WitSqlType.Text,
+
+            // Window functions
+            "ROW_NUMBER" or "RANK" or "DENSE_RANK" or "NTILE" => WitSqlType.Integer,
+            "PERCENT_RANK" or "CUME_DIST" => WitSqlType.Real,
+            "LAG" or "LEAD" or "FIRST_VALUE" or "LAST_VALUE" or "NTH_VALUE" => func.Arguments?.Count > 0
+                ? InferColumnType(func.Arguments[0], sourceSchema)
+                : WitSqlType.Text,
             
             // Default
             _ => WitSqlType.Text

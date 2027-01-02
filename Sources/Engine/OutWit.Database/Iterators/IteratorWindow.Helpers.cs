@@ -1,4 +1,6 @@
+using OutWit.Database.Constants;
 using OutWit.Database.Expressions;
+using OutWit.Database.Parser.Analysis;
 using OutWit.Database.Parser.Expressions;
 using OutWit.Database.Parser.Schema.Clauses;
 using OutWit.Database.Parser.Schema.Types;
@@ -14,8 +16,27 @@ public sealed partial class IteratorWindow
 {
     #region Helper Methods
 
+    /// <summary>
+    /// The window functions of an expression: itself, or anywhere in it, as in
+    /// <c>Price - LAG(Price) OVER (ORDER BY Day)</c>.
+    /// </summary>
+    internal static IEnumerable<WitSqlExpressionFunctionCall> WindowCallsOf(WitSqlExpression? expression)
+    {
+        return WitSqlNodes.SelfAndDescendants(expression)
+            .OfType<WitSqlExpressionFunctionCall>()
+            .Where(call => call.Over is not null
+                           && (SqlFunctions.IsWindowFunction(call.FunctionName) || SqlFunctions.IsAggregate(call.FunctionName)));
+    }
+
     private WitSqlRow BuildResultRow(WindowedRow windowedRow)
     {
+        var computed = new Dictionary<WitSqlExpressionFunctionCall, WitSqlValue>(ReferenceEqualityComparer.Instance);
+        for (var call = 0; call < m_calls.Count; call++)
+        {
+            if (windowedRow.WindowValues[call] is { } value)
+                computed[m_calls[call]] = value;
+        }
+
         var values = new WitSqlValue[m_selectList.Count];
         var names = new string[m_selectList.Count];
 
@@ -24,20 +45,9 @@ public sealed partial class IteratorWindow
             var item = m_selectList[i];
             names[i] = m_schema![i].Name;
 
-            // Check if this is a window function result
-            if (windowedRow.WindowValues.TryGetValue(i, out var windowValue))
-            {
-                values[i] = windowValue;
-            }
-            else if (item.Expression != null)
-            {
-                // Evaluate non-window expression against source row
-                values[i] = m_evaluator.Evaluate(item.Expression, windowedRow.SourceRow);
-            }
-            else
-            {
-                values[i] = WitSqlValue.Null;
-            }
+            values[i] = item.Expression is null
+                ? WitSqlValue.Null
+                : m_evaluator.EvaluateWith(item.Expression, windowedRow.SourceRow, computed);
         }
 
         return new WitSqlRow(values, names);
@@ -54,7 +64,11 @@ public sealed partial class IteratorWindow
     {
         public required WitSqlRow SourceRow { get; init; }
         public required int OriginalIndex { get; init; }
-        public required Dictionary<int, WitSqlValue> WindowValues { get; init; }
+
+        /// <summary>
+        /// The values of the window functions, in the order of their calls.
+        /// </summary>
+        public required WitSqlValue?[] WindowValues { get; init; }
     }
 
     /// <summary>

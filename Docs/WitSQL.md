@@ -794,7 +794,7 @@ Precedence: `NOT` > `AND` > `OR`
 | `+`      | Addition       | `Price + Tax`      |
 | `-`      | Subtraction    | `Total - Discount` |
 | `*`      | Multiplication | `Quantity * Price` |
-| `/`      | Division       | `Total / Count`    |
+| `/`      | Division; `7 / 2` is `3.5` | `Total / Count` |
 | `%`      | Modulo         | `Id % 10`          |
 | `-expr`  | Unary minus    | `-Balance`         |
 | `+expr`  | Unary plus     | `+Value`           |
@@ -874,7 +874,7 @@ SELECT IIF(IsActive, 'Yes', 'No') AS ActiveText FROM Users;
 | ---------------------- | --------------------- | -------------------------- |
 | `COUNT(*)`             | Count all rows        | `COUNT(*)`                 |
 | `COUNT(expr)`          | Count non-null values | `COUNT(Email)`             |
-| `COUNT(DISTINCT expr)` | Count distinct values | `COUNT(DISTINCT Status)`   |
+| `COUNT(DISTINCT expr)` | Count distinct values; `DISTINCT` works in every aggregate | `COUNT(DISTINCT Status)`   |
 | `SUM(expr)`            | Sum of values         | `SUM(TotalAmount)`         |
 | `AVG(expr)`            | Average               | `AVG(Price)`               |
 | `MIN(expr)`            | Minimum value         | `MIN(CreatedAt)`           |

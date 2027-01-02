@@ -1,5 +1,8 @@
+using OutWit.Database.Constants;
 using OutWit.Database.Definitions;
 using OutWit.Database.Expressions;
+using OutWit.Database.Iterators;
+using OutWit.Database.Parser.Analysis;
 using OutWit.Database.Parser.Expressions;
 using OutWit.Database.Parser.Schema.Clauses;
 using OutWit.Database.Parser.Schema.TableSources;
@@ -274,12 +277,8 @@ public sealed partial class StatementExecutor
         if (select.LimitCount != null || select.LimitOffset != null)
             return false;
 
-        // No aggregate functions in SELECT list
-        if (HasAggregateFunctionsInSelectList(select.SelectList))
-            return false;
-
-        // No window functions in SELECT list
-        if (HasWindowFunctionsInSelectList(select.SelectList))
+        // No aggregates and no window functions
+        if (NeedsOtherRows(select.SelectList))
             return false;
 
         // No FOR UPDATE/SHARE locking
@@ -315,12 +314,8 @@ public sealed partial class StatementExecutor
         if (select.IsDistinct)
             return false;
 
-        // No aggregate functions
-        if (HasAggregateFunctionsInSelectList(select.SelectList))
-            return false;
-
-        // No window functions
-        if (HasWindowFunctionsInSelectList(select.SelectList))
+        // No aggregates and no window functions
+        if (NeedsOtherRows(select.SelectList))
             return false;
 
         // No FOR UPDATE/SHARE locking
@@ -331,95 +326,14 @@ public sealed partial class StatementExecutor
     }
 
     /// <summary>
-    /// Checks if any expression in the select list contains aggregate functions.
+    /// Whether an item calls an aggregate or a window function anywhere, which needs more than its own row.
     /// </summary>
-    private static bool HasAggregateFunctionsInSelectList(IReadOnlyList<ClauseSelectItem>? selectList)
+    private static bool NeedsOtherRows(IReadOnlyList<ClauseSelectItem>? selectList)
     {
-        if (selectList == null)
-            return false;
-
-        foreach (var item in selectList)
-        {
-            if (item.IsStar)
-                continue;
-
-            if (item.Expression != null && ContainsAggregateFunctionExpr(item.Expression))
-                return true;
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// Checks if an expression contains aggregate functions.
-    /// </summary>
-    private static bool ContainsAggregateFunctionExpr(WitSqlExpression expr)
-    {
-        return expr switch
-        {
-            WitSqlExpressionFunctionCall func when IsAggregateFunctionName(func.FunctionName) => true,
-            WitSqlExpressionBinary binary => 
-                ContainsAggregateFunctionExpr(binary.Left) || ContainsAggregateFunctionExpr(binary.Right),
-            WitSqlExpressionUnary unary => 
-                ContainsAggregateFunctionExpr(unary.Operand),
-            WitSqlExpressionFunctionCall func => 
-                func.Arguments?.Any(a => ContainsAggregateFunctionExpr(a)) ?? false,
-            WitSqlExpressionCase caseExpr => 
-                caseExpr.WhenClauses.Any(w => ContainsAggregateFunctionExpr(w.When) || ContainsAggregateFunctionExpr(w.Then)) ||
-                (caseExpr.ElseResult != null && ContainsAggregateFunctionExpr(caseExpr.ElseResult)),
-            _ => false
-        };
-    }
-
-    /// <summary>
-    /// Checks if a function name is an aggregate function.
-    /// </summary>
-    private static bool IsAggregateFunctionName(string functionName)
-    {
-        return functionName.ToUpperInvariant() switch
-        {
-            "COUNT" or "SUM" or "AVG" or "MIN" or "MAX" or 
-            "GROUP_CONCAT" or "STRING_AGG" or "ARRAY_AGG" => true,
-            _ => false
-        };
-    }
-
-    /// <summary>
-    /// Checks if any expression in the select list contains window functions.
-    /// </summary>
-    private static bool HasWindowFunctionsInSelectList(IReadOnlyList<ClauseSelectItem>? selectList)
-    {
-        if (selectList == null)
-            return false;
-
-        foreach (var item in selectList)
-        {
-            if (item.IsStar)
-                continue;
-
-            if (item.Expression != null && ContainsWindowFunctionExpr(item.Expression))
-                return true;
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// Checks if an expression contains window functions.
-    /// </summary>
-    private static bool ContainsWindowFunctionExpr(WitSqlExpression expr)
-    {
-        return expr switch
-        {
-            WitSqlExpressionFunctionCall func when func.Over != null => true,
-            WitSqlExpressionBinary binary =>
-                ContainsWindowFunctionExpr(binary.Left) || ContainsWindowFunctionExpr(binary.Right),
-            WitSqlExpressionUnary unary =>
-                ContainsWindowFunctionExpr(unary.Operand),
-            WitSqlExpressionFunctionCall func =>
-                func.Arguments?.Any(a => ContainsWindowFunctionExpr(a)) ?? false,
-            _ => false
-        };
+        return (selectList ?? [])
+            .SelectMany(item => WitSqlNodes.SelfAndDescendants(item.Expression))
+            .OfType<WitSqlExpressionFunctionCall>()
+            .Any(call => call.Over is not null || SqlFunctions.IsAggregate(call.FunctionName));
     }
 
     /// <summary>
@@ -469,15 +383,10 @@ public sealed partial class StatementExecutor
             if (item.IsStar)
             {
                 // table.* - expand all columns from that table
-                if (item.TableName == null || 
-                    item.TableName.Equals(tableAlias, StringComparison.OrdinalIgnoreCase) ||
-                    item.TableName.Equals(table.Name, StringComparison.OrdinalIgnoreCase))
+                foreach (var col in table.Columns)
                 {
-                    foreach (var col in table.Columns)
-                    {
-                        resultValues.Add(sourceRow[col.Name]);
-                        resultNames.Add(col.Name);
-                    }
+                    resultValues.Add(sourceRow[col.Name]);
+                    resultNames.Add(col.Name);
                 }
             }
             else if (item.Expression != null)
@@ -500,17 +409,19 @@ public sealed partial class StatementExecutor
         DefinitionTable table,
         string tableAlias)
     {
+        var columns = table.Columns.Select(c => new WitSqlColumnInfo
+        {
+            Name = c.Name,
+            Type = c.Type.ToSqlType(),
+            IsNullable = c.Nullable,
+            TableName = table.Name
+        }).ToList();
+
         // Handle SELECT *
         if (selectList == null || selectList.Count == 0 ||
             (selectList.Count == 1 && selectList[0].IsStar && selectList[0].TableName == null))
         {
-            return table.Columns.Select(c => new WitSqlColumnInfo
-            {
-                Name = c.Name,
-                Type = c.Type.ToSqlType(),
-                IsNullable = c.Nullable,
-                TableName = table.Name
-            }).ToList();
+            return columns;
         }
 
         var schema = new List<WitSqlColumnInfo>();
@@ -519,23 +430,15 @@ public sealed partial class StatementExecutor
         {
             if (item.IsStar)
             {
-                if (item.TableName == null ||
-                    item.TableName.Equals(tableAlias, StringComparison.OrdinalIgnoreCase) ||
-                    item.TableName.Equals(table.Name, StringComparison.OrdinalIgnoreCase))
-                {
-                    schema.AddRange(table.Columns.Select(c => new WitSqlColumnInfo
-                    {
-                        Name = c.Name,
-                        Type = c.Type.ToSqlType(),
-                        IsNullable = c.Nullable,
-                        TableName = table.Name
-                    }));
-                }
+                if (item.TableName is { } name && !name.Equals(tableAlias, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException($"Table '{name}' of '{name}.*' not found in FROM");
+
+                schema.AddRange(columns);
             }
             else if (item.Expression != null)
             {
                 var name = item.Alias ?? GetSelectExpressionName(item.Expression);
-                var columnType = InferSelectExpressionType(item.Expression, table);
+                var columnType = IteratorProject.InferColumnType(item.Expression, columns);
                 schema.Add(new WitSqlColumnInfo
                 {
                     Name = name,
@@ -547,56 +450,6 @@ public sealed partial class StatementExecutor
         }
 
         return schema;
-    }
-
-    /// <summary>
-    /// Infers the SQL type of an expression for SELECT fast path.
-    /// </summary>
-    private static WitSqlType InferSelectExpressionType(WitSqlExpression expr, DefinitionTable table)
-    {
-        return expr switch
-        {
-            WitSqlExpressionColumnRef colRef => 
-                table.Columns.FirstOrDefault(c => c.Name.Equals(colRef.ColumnName, StringComparison.OrdinalIgnoreCase))
-                    is { } col ? col.Type.ToSqlType() : WitSqlType.Text,
-            WitSqlExpressionLiteral lit => lit.Type switch
-            {
-                LiteralType.Integer => WitSqlType.Integer,
-                LiteralType.Real => WitSqlType.Real,
-                LiteralType.Decimal => WitSqlType.Decimal,
-                LiteralType.String => WitSqlType.Text,
-                LiteralType.Boolean => WitSqlType.Boolean,
-                LiteralType.Null => WitSqlType.Null,
-                LiteralType.Blob => WitSqlType.Blob,
-                LiteralType.Date => WitSqlType.DateOnly,
-                LiteralType.Time => WitSqlType.TimeOnly,
-                LiteralType.Timestamp => WitSqlType.DateTime,
-                LiteralType.TimestampOffset => WitSqlType.DateTimeOffset,
-                _ => WitSqlType.Text
-            },
-            WitSqlExpressionFunctionCall func => InferSelectFunctionReturnType(func.FunctionName),
-            _ => WitSqlType.Text
-        };
-    }
-
-    /// <summary>
-    /// Infers the return type of a function for SELECT fast path.
-    /// </summary>
-    private static WitSqlType InferSelectFunctionReturnType(string functionName)
-    {
-        return functionName.ToUpperInvariant() switch
-        {
-            "COUNT" => WitSqlType.Integer,
-            "SUM" or "AVG" => WitSqlType.Real,
-            "MIN" or "MAX" => WitSqlType.Text, // Could be any type
-            "LENGTH" or "CHAR_LENGTH" => WitSqlType.Integer,
-            "UPPER" or "LOWER" or "TRIM" or "LTRIM" or "RTRIM" or "SUBSTRING" or "REPLACE" => WitSqlType.Text,
-            "NOW" or "CURRENT_TIMESTAMP" => WitSqlType.DateTime,
-            "CURRENT_DATE" => WitSqlType.DateOnly,
-            "CURRENT_TIME" => WitSqlType.TimeOnly,
-            "COALESCE" or "NULLIF" or "IFNULL" => WitSqlType.Text, // Depends on arguments
-            _ => WitSqlType.Text
-        };
     }
 
     /// <summary>

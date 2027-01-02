@@ -31,6 +31,7 @@ public sealed partial class IteratorWindow : IteratorBase
     private readonly IReadOnlyList<ClauseSelectItem> m_selectList;
     private readonly ExpressionEvaluator m_evaluator;
     private readonly ContextExecution m_context;
+    private readonly IReadOnlyList<WitSqlExpressionFunctionCall> m_calls;
 
     private List<WindowedRow>? m_windowedRows;
     private IEnumerator<WindowedRow>? m_rowEnumerator;
@@ -56,6 +57,7 @@ public sealed partial class IteratorWindow : IteratorBase
         m_selectList = selectList;
         m_context = context;
         m_evaluator = new ExpressionEvaluator(context);
+        m_calls = selectList.SelectMany(item => WindowCallsOf(item.Expression)).ToList();
     }
 
     #endregion
@@ -144,19 +146,12 @@ public sealed partial class IteratorWindow : IteratorBase
             {
                 SourceRow = allRows[i].Row,
                 OriginalIndex = allRows[i].OriginalIndex,
-                WindowValues = new Dictionary<int, WitSqlValue>()
+                WindowValues = new WitSqlValue?[m_calls.Count]
             });
         }
 
-        // Process each window function in the select list
-        for (int selectIndex = 0; selectIndex < m_selectList.Count; selectIndex++)
-        {
-            var item = m_selectList[selectIndex];
-            if (item.Expression is WitSqlExpressionFunctionCall func && func.Over != null)
-            {
-                ProcessWindowFunction(selectIndex, func, allRows);
-            }
-        }
+        for (var call = 0; call < m_calls.Count; call++)
+            ProcessWindowFunction(call, m_calls[call], allRows);
     }
 
     private void ProcessWindowFunction(

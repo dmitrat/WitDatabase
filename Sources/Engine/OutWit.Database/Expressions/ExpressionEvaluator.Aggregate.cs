@@ -51,36 +51,37 @@ public sealed partial class ExpressionEvaluator
         if (calls.Length == 0)
             return Evaluate(expression, resultRow);
 
-        var resolved = new Dictionary<WitSqlExpressionFunctionCall, WitSqlValue>(ReferenceComparer.Instance);
+        var resolved = new Dictionary<WitSqlExpressionFunctionCall, WitSqlValue>(ReferenceEqualityComparer.Instance);
 
         foreach (var call in calls)
             resolved[call] = EvaluateAggregateFunctionOverGroup(call, groupRows);
 
-        m_aggregates = resolved;
+        return EvaluateWith(expression, resultRow, resolved);
+    }
+
+    /// <summary>
+    /// Evaluates an expression some calls of which are computed already: aggregates over a group, or
+    /// window functions.
+    /// </summary>
+    /// <param name="expression">The expression to evaluate.</param>
+    /// <param name="row">The row for everything else in it.</param>
+    /// <param name="computed">The values of the calls, which are told apart by identity.</param>
+    /// <returns>The evaluated value.</returns>
+    internal WitSqlValue EvaluateWith(
+        WitSqlExpression expression,
+        WitSqlRow row,
+        IReadOnlyDictionary<WitSqlExpressionFunctionCall, WitSqlValue> computed)
+    {
+        m_aggregates = computed;
 
         try
         {
-            return Evaluate(expression, resultRow);
+            return Evaluate(expression, row);
         }
         finally
         {
             m_aggregates = null;
         }
-    }
-
-    /// <summary>
-    /// Aggregate calls are matched by identity, not by value: two occurrences of the same call text
-    /// in one expression are separate nodes, and each is computed for its own arguments.
-    /// </summary>
-    private sealed class ReferenceComparer : IEqualityComparer<WitSqlExpressionFunctionCall>
-    {
-        public static readonly ReferenceComparer Instance = new();
-
-        public bool Equals(WitSqlExpressionFunctionCall? x, WitSqlExpressionFunctionCall? y) =>
-            ReferenceEquals(x, y);
-
-        public int GetHashCode(WitSqlExpressionFunctionCall obj) =>
-            System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
     }
 
     #endregion
@@ -108,220 +109,80 @@ public sealed partial class ExpressionEvaluator
         };
     }
 
+    /// <summary>
+    /// What an aggregate is made of: the values of its argument without the NULLs, and each of them once
+    /// under <c>DISTINCT</c>.
+    /// </summary>
+    private IEnumerable<WitSqlValue> ArgumentValues(WitSqlExpressionFunctionCall func, IReadOnlyList<WitSqlRow> groupRows)
+    {
+        if (func.Arguments is not { Count: > 0 })
+            return [];
+
+        var values = groupRows
+            .Select(row => Evaluate(func.Arguments[0], row))
+            .Where(value => !value.IsNull);
+
+        return func.IsDistinct ? values.Distinct() : values;
+    }
+
     private WitSqlValue EvaluateAggregateCount(WitSqlExpressionFunctionCall func, IReadOnlyList<WitSqlRow> groupRows)
     {
-        if (func.IsStar)
-        {
-            return WitSqlValue.FromInt(groupRows.Count);
-        }
-
-        if (func.Arguments == null || func.Arguments.Count == 0)
-        {
-            return WitSqlValue.FromInt(groupRows.Count);
-        }
-
-        if (func.IsDistinct)
-        {
-            var distinctValues = new HashSet<WitSqlValue>();
-            foreach (var row in groupRows)
-            {
-                var value = Evaluate(func.Arguments[0], row);
-                if (!value.IsNull)
-                {
-                    distinctValues.Add(value);
-                }
-            }
-            return WitSqlValue.FromInt(distinctValues.Count);
-        }
-
-        long count = 0;
-        foreach (var row in groupRows)
-        {
-            var value = Evaluate(func.Arguments[0], row);
-            if (!value.IsNull)
-            {
-                count++;
-            }
-        }
-        return WitSqlValue.FromInt(count);
+        return func.IsStar || func.Arguments is not { Count: > 0 }
+            ? WitSqlValue.FromInt(groupRows.Count)
+            : WitSqlValue.FromInt(ArgumentValues(func, groupRows).LongCount());
     }
 
     private WitSqlValue EvaluateAggregateSum(WitSqlExpressionFunctionCall func, IReadOnlyList<WitSqlRow> groupRows)
     {
-        if (func.Arguments == null || func.Arguments.Count == 0)
-        {
-            return WitSqlValue.Null;
-        }
-
         WitSqlValue? sum = null;
-        foreach (var row in groupRows)
-        {
-            var value = Evaluate(func.Arguments[0], row);
-            if (!value.IsNull)
-            {
-                sum = sum == null ? value : sum.Value.Add(value);
-            }
-        }
+        foreach (var value in ArgumentValues(func, groupRows))
+            sum = sum?.Add(value) ?? value;
+
         return sum ?? WitSqlValue.Null;
     }
 
     private WitSqlValue EvaluateAggregateAvg(WitSqlExpressionFunctionCall func, IReadOnlyList<WitSqlRow> groupRows)
     {
-        if (func.Arguments == null || func.Arguments.Count == 0)
-        {
-            return WitSqlValue.Null;
-        }
-
         WitSqlValue? sum = null;
         long count = 0;
-        foreach (var row in groupRows)
+        foreach (var value in ArgumentValues(func, groupRows))
         {
-            var value = Evaluate(func.Arguments[0], row);
-            if (!value.IsNull)
-            {
-                sum = sum == null ? value : sum.Value.Add(value);
-                count++;
-            }
+            sum = sum?.Add(value) ?? value;
+            count++;
         }
 
-        if (count == 0 || sum == null)
-        {
-            return WitSqlValue.Null;
-        }
-
-        return sum.Value.Divide(WitSqlValue.FromInt(count));
+        return sum?.Divide(WitSqlValue.FromInt(count)) ?? WitSqlValue.Null;
     }
 
     private WitSqlValue EvaluateAggregateMin(WitSqlExpressionFunctionCall func, IReadOnlyList<WitSqlRow> groupRows)
     {
-        if (func.Arguments == null || func.Arguments.Count == 0)
+        WitSqlValue? min = null;
+        foreach (var value in ArgumentValues(func, groupRows))
         {
-            return WitSqlValue.Null;
+            if (min == null || value < min.Value)
+                min = value;
         }
 
-        WitSqlValue? min = null;
-        foreach (var row in groupRows)
-        {
-            var value = Evaluate(func.Arguments[0], row);
-            if (!value.IsNull && (min == null || value < min.Value))
-            {
-                min = value;
-            }
-        }
         return min ?? WitSqlValue.Null;
     }
 
     private WitSqlValue EvaluateAggregateMax(WitSqlExpressionFunctionCall func, IReadOnlyList<WitSqlRow> groupRows)
     {
-        if (func.Arguments == null || func.Arguments.Count == 0)
+        WitSqlValue? max = null;
+        foreach (var value in ArgumentValues(func, groupRows))
         {
-            return WitSqlValue.Null;
+            if (max == null || value > max.Value)
+                max = value;
         }
 
-        WitSqlValue? max = null;
-        foreach (var row in groupRows)
-        {
-            var value = Evaluate(func.Arguments[0], row);
-            if (!value.IsNull && (max == null || value > max.Value))
-            {
-                max = value;
-            }
-        }
         return max ?? WitSqlValue.Null;
     }
 
     private WitSqlValue EvaluateAggregateGroupConcat(WitSqlExpressionFunctionCall func, IReadOnlyList<WitSqlRow> groupRows)
     {
-        if (func.Arguments == null || func.Arguments.Count == 0)
-        {
-            return WitSqlValue.Null;
-        }
+        var values = ArgumentValues(func, groupRows).Select(value => value.AsString()).ToList();
 
-        var values = new List<string>();
-        foreach (var row in groupRows)
-        {
-            var value = Evaluate(func.Arguments[0], row);
-            if (!value.IsNull)
-            {
-                values.Add(value.AsString());
-            }
-        }
-
-        if (values.Count == 0)
-        {
-            return WitSqlValue.Null;
-        }
-
-        return WitSqlValue.FromText(string.Join(",", values));
-    }
-
-    #endregion
-
-    #region Aggregate Binary/Unary Operations
-
-    private WitSqlValue EvaluateAggregateBinary(WitSqlExpressionBinary bin, IReadOnlyList<WitSqlRow> groupRows, WitSqlRow resultRow)
-    {
-        var left = EvaluateAggregate(bin.Left, groupRows, resultRow);
-
-        // Short-circuit evaluation for AND/OR
-        if (bin.Operator == BinaryOperatorType.And)
-        {
-            if (left.IsNull || !left.AsBool())
-                return left.IsNull ? WitSqlValue.Null : WitSqlValue.False;
-            return EvaluateAggregate(bin.Right, groupRows, resultRow);
-        }
-
-        if (bin.Operator == BinaryOperatorType.Or)
-        {
-            if (!left.IsNull && left.AsBool())
-                return WitSqlValue.True;
-            return EvaluateAggregate(bin.Right, groupRows, resultRow);
-        }
-
-        var right = EvaluateAggregate(bin.Right, groupRows, resultRow);
-
-        return bin.Operator switch
-        {
-            BinaryOperatorType.Add => left.Add(right),
-            BinaryOperatorType.Subtract => left.Subtract(right),
-            BinaryOperatorType.Multiply => left.Multiply(right),
-            BinaryOperatorType.Divide => left.Divide(right),
-            BinaryOperatorType.Modulo => left.Modulo(right),
-            BinaryOperatorType.Equal => WitSqlValue.FromBool(left == right),
-            BinaryOperatorType.NotEqual => WitSqlValue.FromBool(left != right),
-            BinaryOperatorType.LessThan => WitSqlValue.FromBool(left < right),
-            BinaryOperatorType.LessOrEqual => WitSqlValue.FromBool(left <= right),
-            BinaryOperatorType.GreaterThan => WitSqlValue.FromBool(left > right),
-            BinaryOperatorType.GreaterOrEqual => WitSqlValue.FromBool(left >= right),
-            BinaryOperatorType.And => WitSqlValue.And(left, right),
-            BinaryOperatorType.Or => WitSqlValue.Or(left, right),
-            BinaryOperatorType.Concat => left.Concat(right),
-            BinaryOperatorType.BitwiseAnd => WitSqlValue.FromInt(left.AsInt64() & right.AsInt64()),
-            BinaryOperatorType.BitwiseOr => WitSqlValue.FromInt(left.AsInt64() | right.AsInt64()),
-            BinaryOperatorType.LeftShift => WitSqlValue.FromInt(left.AsInt64() << (int)right.AsInt64()),
-            BinaryOperatorType.RightShift => WitSqlValue.FromInt(left.AsInt64() >> (int)right.AsInt64()),
-            _ => throw new NotSupportedException($"Binary operator {bin.Operator} not supported in HAVING")
-        };
-    }
-
-    private WitSqlValue EvaluateAggregateUnary(WitSqlExpressionUnary unary, IReadOnlyList<WitSqlRow> groupRows, WitSqlRow resultRow)
-    {
-        var operand = EvaluateAggregate(unary.Operand, groupRows, resultRow);
-
-        return unary.Operator switch
-        {
-            UnaryOperatorType.Negate => operand.Negate(),
-            UnaryOperatorType.Not => WitSqlValue.Not(operand),
-            UnaryOperatorType.BitwiseNot => WitSqlValue.FromInt(~operand.AsInt64()),
-            UnaryOperatorType.Plus => operand,
-            _ => throw new NotSupportedException($"Unary operator {unary.Operator} not supported in HAVING")
-        };
-    }
-
-    private static WitSqlValue EvaluateAggregateColumnRef(WitSqlExpressionColumnRef col, WitSqlRow resultRow)
-    {
-        // Try to get from result row (which has aliased columns)
-        return resultRow[col.ColumnName];
+        return values.Count == 0 ? WitSqlValue.Null : WitSqlValue.FromText(string.Join(",", values));
     }
 
     #endregion

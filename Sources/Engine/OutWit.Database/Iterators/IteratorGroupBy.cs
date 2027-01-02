@@ -193,23 +193,17 @@ public sealed class IteratorGroupBy : IteratorBase
             value = WitSqlValue.Null;
         }
 
+        // DISTINCT is of the values, whatever is made of them
+        if (func.IsDistinct && !value.IsNull && !(acc.DistinctValues ??= []).Add(value))
+            return;
+
         var funcName = func.FunctionName.ToUpperInvariant();
 
         switch (funcName)
         {
             case "COUNT":
                 if (!value.IsNull)
-                {
-                    if (func.IsDistinct)
-                    {
-                        acc.DistinctValues ??= [];
-                        acc.DistinctValues.Add(value);
-                    }
-                    else
-                    {
-                        acc.Count++;
-                    }
-                }
+                    acc.Count++;
                 break;
 
             case "SUM":
@@ -264,9 +258,7 @@ public sealed class IteratorGroupBy : IteratorBase
 
         return funcName switch
         {
-            "COUNT" => func.IsDistinct && acc.DistinctValues != null
-                ? WitSqlValue.FromInt(acc.DistinctValues.Count)
-                : WitSqlValue.FromInt(acc.Count),
+            "COUNT" => WitSqlValue.FromInt(acc.Count),
             "SUM" => acc.Sum ?? WitSqlValue.Null,
             "AVG" => acc.Count > 0 && acc.Sum != null
                 ? acc.Sum.Value.Divide(WitSqlValue.FromInt(acc.Count))

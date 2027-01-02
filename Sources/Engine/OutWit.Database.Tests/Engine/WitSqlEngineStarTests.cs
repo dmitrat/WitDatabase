@@ -69,6 +69,17 @@ public sealed class WitSqlEngineStarTests : WitSqlEngineTestsBase
         Assert.That(Rows(sql), Is.EqualTo(expected));
     }
 
+    [TestCase("SELECT a.Id, c.Id FROM S a CROSS JOIN S2 b JOIN S c ON c.Id = a.Id", "2,2 3,3")]
+    [TestCase("SELECT a.Id, c.Y FROM S a CROSS JOIN S2 b LEFT JOIN S2 c ON c.X = a.Id ORDER BY 1", "2,7 3,-")]
+    [TestCase("SELECT * FROM S a CROSS JOIN S2 b JOIN S c ON c.Id > a.Id", "2,20,2,7,3,30")]
+    [TestCase("SELECT a.Id, b.X FROM S a CROSS JOIN S2 b ON a.Id = b.X", "2,2")]
+    [TestCase("SELECT a.Id, q.Z FROM S a CROSS JOIN S2 b CROSS APPLY (SELECT a.A AS Z) AS q ORDER BY 1", "2,20 3,30")]
+    [TestCase("SELECT a.Id, b.X, c.Id FROM S a LEFT JOIN S2 b JOIN S c ON c.Id = b.X ON b.X = a.Id ORDER BY 1", "2,2,2 3,-,-")]
+    public void AJoinWithoutAConditionEndsWhereTheNextBeginsTest(string sql, string expected)
+    {
+        Assert.That(Rows(sql), Is.EqualTo(expected));
+    }
+
     [Test]
     public void TheNamesAreThoseOfTheColumnsTest()
     {

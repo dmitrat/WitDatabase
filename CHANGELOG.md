@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Aggregates with `DISTINCT`, and what NULL leaves open
+
+- **`SUM(DISTINCT x)`, `AVG(DISTINCT x)` and `GROUP_CONCAT(DISTINCT x)` take each value once.** `DISTINCT` was passed over
+  in every aggregate but `COUNT`, so the sum was that of all rows.
+- **`NULL NOT IN (subquery)` is true when the subquery gives no rows**, and so is `NULL > ALL (...)`. The row was left out.
+- **`x BETWEEN a AND b` is false when one bound is enough to tell**: `5 NOT BETWEEN NULL AND 1` is true.
+- **`CASE x WHEN NULL` matches nothing**, as in every other engine. Write `CASE WHEN x IS NULL`.
+- **Window functions work inside expressions**, as the documentation shows: `Price - LAG(Price) OVER (ORDER BY Day)`. They
+  were "not supported" but as an item of their own.
+- **`a CROSS JOIN b JOIN c ON a.X = c.X` finds `a`.** The condition was "not found", because `b JOIN c` was read first. A
+  condition under `CROSS JOIN` counts; it was passed over, and every pair of rows came back.
+- **Columns of results say the right type** for `NULLIF`, for a quotient of integers, which need not be one, and for
+  expressions in a query by primary key. A `DataTable` rounded `7 / 2` to 4, and `NULLIF(Id, 5)` did not go into a `UNION`
+  with a number.
+
 ### `SELECT *` gives the columns of its tables
 
 - **`SELECT *` over a join answers with the right values.** It gave values of other columns, with the internal row

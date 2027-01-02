@@ -87,7 +87,7 @@ public sealed class Accumulator : ModelBase
     public List<string>? Values { get; set; }
 
     /// <summary>
-    /// Gets or sets the set of distinct values (for COUNT DISTINCT).
+    /// Gets or sets the set of values taken already (for an aggregate with DISTINCT).
     /// </summary>
     public HashSet<WitSqlValue>? DistinctValues { get; set; }
 

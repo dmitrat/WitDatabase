@@ -132,14 +132,11 @@ internal sealed partial class WitSqlVisitor
                 TableName = GetTableName(simple.tableName()),
                 Alias = GetAlias(simple.alias())
             },
-            WitSqlParser.JoinTableSourceContext join => new TableSourceJoin
-            {
-                Left = VisitTableSource(join.tableSource(0)),
-                Right = VisitTableSource(join.tableSource(1)),
-                JoinType = ParseJoinType(join.joinType()),
-                OnCondition = join.expression() != null ? VisitExpression(join.expression()) : null,
-                Alias = null
-            },
+            WitSqlParser.JoinTableSourceContext join => Join(
+                VisitTableSource(join.tableSource(0)),
+                ParseJoinType(join.joinType()),
+                VisitTableSource(join.tableSource(1)),
+                join.expression() != null ? VisitExpression(join.expression()) : null),
             WitSqlParser.LateralTableSourceContext lat => new TableSourceLateral
             {
                 Subquery = VisitQueryExpression(lat.queryExpression()),
@@ -168,6 +165,43 @@ internal sealed partial class WitSqlVisitor
                 Alias = NormalizeIdentifier(sub.alias().GetText())
             },
             _ => throw new InvalidOperationException($"Unknown table source type: {context.GetType()}")
+        };
+    }
+
+    /// <summary>
+    /// Joins two sources, the one to the left first.
+    /// </summary>
+    /// <remarks>
+    /// The grammar reads what stands right of a <c>JOIN</c> as far as it goes, so in
+    /// <c>a CROSS JOIN b JOIN c ON a.X = c.X</c> it finds <c>b JOIN c</c>, where <c>a</c> is not known. A
+    /// join without an <c>ON</c> ends where the next one begins; with an <c>ON</c> of its own, as in
+    /// <c>a JOIN b JOIN c ON ... ON ...</c>, the nesting is what is written.
+    /// </remarks>
+    private static TableSource Join(TableSource left, JoinType type, TableSource right, WitSqlExpression? condition)
+    {
+        if (condition is null && right is TableSourceJoin next)
+            return Join(Join(left, type, next.Left, null), next.JoinType, next.Right, next.OnCondition);
+
+        if (condition is null && right is TableSourceLateral { Left: { } first } apply)
+        {
+            return new TableSourceLateral
+            {
+                Left = Join(left, type, first, null),
+                Subquery = apply.Subquery,
+                IsOuter = apply.IsOuter,
+                ColumnAliases = apply.ColumnAliases,
+                Alias = apply.Alias
+            };
+        }
+
+        return new TableSourceJoin
+        {
+            Left = left,
+            Right = right,
+            // A condition under CROSS JOIN is one all the same, as in SQLite
+            JoinType = type == JoinType.Cross && condition is not null ? JoinType.Inner : type,
+            OnCondition = condition,
+            Alias = null
         };
     }
 
