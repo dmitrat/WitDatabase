@@ -46,7 +46,7 @@ public sealed class ConfirmationService : IConfirmationService
         if (!m_settings().AskBeforeClosingEditedTab)
             return UnsavedChangesDecision.Discard;
 
-        var owner = m_owner();
+        var owner = TopWindow();
 
         // No window to ask over: keep the edits rather than guess. Same reasoning as
         // KeepUnsavedChangesService - silence must never be the answer that destroys work.
@@ -65,7 +65,7 @@ public sealed class ConfirmationService : IConfirmationService
         if (!IsEnabled(action.Kind))
             return true;
 
-        var owner = m_owner();
+        var owner = TopWindow();
 
         // Nothing to ask over. Refuse rather than proceed: a missing window must not read as
         // permission, which is the same rule KeepUnsavedChangesService follows.
@@ -84,6 +84,20 @@ public sealed class ConfirmationService : IConfirmationService
     #region Tools
 
     /// <summary>
+    /// The window the person is looking at: the last dialog over the main window, or the main window itself.
+    /// A question asked over the main window while a dialog is open would be a second dialog beside it.
+    /// </summary>
+    private Window? TopWindow()
+    {
+        var window = m_owner();
+
+        while (window?.OwnedWindows.LastOrDefault(owned => owned.IsVisible && owned.IsDialog) is { } dialog)
+            window = dialog;
+
+        return window;
+    }
+
+    /// <summary>
     /// The catalogue's one mapping from a question to the setting that governs it. Exhaustive by
     /// construction - a new <see cref="ConfirmationKind"/> that is not listed here fails to compile.
     /// </summary>
@@ -96,6 +110,7 @@ public sealed class ConfirmationService : IConfirmationService
             ConfirmationKind.DroppingObject => settings.AskBeforeDroppingObject,
             ConfirmationKind.UnfilteredWrite => settings.AskBeforeUnfilteredWrite,
             ConfirmationKind.LongScript => settings.AskBeforeLongScript,
+            ConfirmationKind.RewritingOldIndexes => settings.AskBeforeRewritingOldIndexes,
             _ => true
         };
     }

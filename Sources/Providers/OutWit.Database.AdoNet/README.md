@@ -144,6 +144,7 @@ connection.Open();
 | Data Source | Path to database file or `:memory:` | Required | `Data Source=mydb.witdb` |
 | Mode | Connection mode | ReadWriteCreate | `Mode=ReadOnly` |
 | Read Only | Open database in read-only mode | false | `Read Only=true` |
+| Rewrite Old Indexes | Whether indexes written by 15.1.0 or before may be written anew. With `false` such a database is refused with a `WitOldIndexesException` and left as it is | true | `Rewrite Old Indexes=false` |
 
 ### Storage Engine
 

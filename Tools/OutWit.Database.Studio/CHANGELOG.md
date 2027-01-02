@@ -3,9 +3,24 @@
 Studio is versioned separately from the WitDatabase engine and released under its own `studio-v*` tag.
 The engine's changelog is `/CHANGELOG.md`.
 
-## Unreleased
+## 3.2.0
 
-Places where Studio did not do what it says of itself, found by a mutation study of its tests.
+**Engine: 16.0.0**, with what the engine's changelog lists under Unreleased, and that is the first reason for this release.
+The engine of 3.1.2 answered some statements wrongly and said nothing: `DELETE FROM A WHERE EXISTS (SELECT 1 FROM B WHERE
+B.Id = A.Id)` emptied the table, and `SELECT *` over a join gave the values of other columns. If you changed data from a
+query tab, read the section of 16.0.0 in the engine's changelog.
+
+The other reason is a mutation study of Studio's tests. It found places where Studio did not do what it says of itself.
+
+### Studio asks before it changes a database for good
+
+The new engine writes indexes over `DECIMAL`, `GUID`, `DOUBLE` and `FLOAT` columns and over expressions in another form, and
+an application on WitDatabase 15.1.0 or earlier cannot open the file afterwards. A database is often opened only to look
+inside, so Studio names those indexes and asks first. *Cancel* leaves the database as it was, to the last byte. The question
+comes once for a database, also for a read-only connection, and can be switched off in the settings like the others.
+
+A database without such indexes opens as before, and the application and Studio can go on using it in turn. **That ends
+without a question when you create such an index in Studio**, or a table with a primary key or a `UNIQUE` over such a column.
 
 ### A query that begins with `WITH` runs
 

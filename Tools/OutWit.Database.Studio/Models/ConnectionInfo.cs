@@ -29,6 +29,7 @@ public sealed class ConnectionInfo : ModelBase
         Password = null;
         IsReadOnly = false;
         IsLegacyEncryption = false;
+        MayRewriteOldIndexes = false;
         StorageEngine = DEFAULT_STORAGE_ENGINE;
         EncryptionProvider = DEFAULT_ENCRYPTION;
         DisplayName = null;
@@ -49,6 +50,7 @@ public sealed class ConnectionInfo : ModelBase
             && Password.Is(other.Password)
             && IsReadOnly.Is(other.IsReadOnly)
             && IsLegacyEncryption.Is(other.IsLegacyEncryption)
+            && MayRewriteOldIndexes.Is(other.MayRewriteOldIndexes)
             && StorageEngine.Is(other.StorageEngine)
             && EncryptionProvider.Is(other.EncryptionProvider)
             && ColorIndex.Is(other.ColorIndex)
@@ -64,6 +66,7 @@ public sealed class ConnectionInfo : ModelBase
             Password = Password,
             IsReadOnly = IsReadOnly,
             IsLegacyEncryption = IsLegacyEncryption,
+            MayRewriteOldIndexes = MayRewriteOldIndexes,
             StorageEngine = StorageEngine,
             EncryptionProvider = EncryptionProvider,
             ColorIndex = ColorIndex,
@@ -193,6 +196,13 @@ public sealed class ConnectionInfo : ModelBase
     /// </remarks>
     [Notify]
     public bool IsLegacyEncryption { get; set; }
+
+    /// <summary>
+    /// Whether opening the database may write its old indexes anew, after which engine 15.1.0 and before
+    /// cannot open it. Set when the person has said so, and never stored with a saved connection.
+    /// </summary>
+    [Notify]
+    public bool MayRewriteOldIndexes { get; set; }
 
     /// <summary>
     /// Gets or sets the storage engine (btree, lsm).

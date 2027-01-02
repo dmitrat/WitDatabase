@@ -120,7 +120,19 @@ public sealed partial class SchemaCatalog
 
         // Save indexes
         var indexList = m_indexes.Values.ToList();
-        PutSchemaRecord(INDEXES_KEY_BYTES.AsSpan(), indexList.ToMemoryPackBytes());
+        PutSchemaRecord(INDEXES_KEY_BYTES.AsSpan(), indexList.Any(HasNewKeys)
+            ? indexList.ToMemoryPackBytes()
+            : indexList.Select(DefinitionIndexBeforeKeyFormat.From).ToList().ToMemoryPackBytes());
+    }
+
+    /// <summary>
+    /// Whether an earlier version must not touch this index, because its keys are of a form that version does not
+    /// know. An index whose table is not there yet is taken for one.
+    /// </summary>
+    private bool HasNewKeys(DefinitionIndex index)
+    {
+        return index.KeyFormat > 0
+               && (!m_tables.TryGetValue(index.TableName, out var table) || index.HasKeysThatChanged(table));
     }
 
     #endregion

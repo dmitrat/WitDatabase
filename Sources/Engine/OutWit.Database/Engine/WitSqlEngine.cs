@@ -1,6 +1,7 @@
 using OutWit.Database.Context;
 using OutWit.Database.Core.Builder;
 using OutWit.Database.Core.Interfaces;
+using OutWit.Database.Exceptions;
 using OutWit.Database.Interfaces;
 using OutWit.Database.Parser;
 using OutWit.Database.Query;
@@ -96,12 +97,36 @@ public sealed partial class WitSqlEngine : IDatabase, IDisposable, IAsyncDisposa
     /// is not this flag.
     /// </remarks>
     public WitSqlEngine(WitDatabase database, SchemaCatalog schema, bool ownsStore, bool readOnly)
+        : this(database, schema, ownsStore, readOnly, rewriteOldIndexes: true)
+    {
+    }
+
+    /// <summary>
+    /// Creates a new WitSqlEngine instance, and says what to do with indexes of 15.1.0 or before.
+    /// </summary>
+    /// <param name="database">The underlying WitDatabase instance.</param>
+    /// <param name="schema">The catalog to use; pass the same instance to every engine over a database.</param>
+    /// <param name="ownsStore">If true, the engine will dispose the database when disposed.</param>
+    /// <param name="readOnly">If true, this session refuses every statement that could change data or schema.</param>
+    /// <param name="rewriteOldIndexes">
+    /// If true, indexes whose keys an earlier version wrote in another form are written anew, and an earlier
+    /// version cannot open the database afterwards. If false, a database with such an index is refused and left as
+    /// it is.
+    /// </param>
+    /// <exception cref="WitOldIndexesException">
+    /// Thrown when the database holds such an index and <paramref name="rewriteOldIndexes"/> is false.
+    /// </exception>
+    public WitSqlEngine(WitDatabase database, SchemaCatalog schema, bool ownsStore, bool readOnly, bool rewriteOldIndexes)
     {
         m_database = database;
         m_schema = schema ?? throw new ArgumentNullException(nameof(schema));
         m_planCache = new QueryPlanCache();
         m_ownsStore = ownsStore;
         m_readOnly = readOnly;
+
+        // Before anything is written: an index without its file is filled below, in this version's form
+        if (!rewriteOldIndexes)
+            RefuseOldIndexes();
 
         // Ensure physical indexes are created/synced for all schema indexes
         // This handles the case where schema indexes were persisted but physical indexes were not

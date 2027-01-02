@@ -2,6 +2,7 @@ using OutWit.Common.Utils;
 using OutWit.Database.Core.Exceptions;
 using OutWit.Database.Core.Interfaces;
 using OutWit.Database.Definitions;
+using OutWit.Database.Exceptions;
 using OutWit.Database.Sql;
 using OutWit.Database.Types;
 using OutWit.Database.Values;
@@ -211,7 +212,7 @@ public sealed partial class WitSqlEngine
         // Every session over the database comes here, and only the first has anything to do.
         lock (m_schema)
         {
-            var old = m_schema.GetIndexes().Where(HasOldKeys).ToList();
+            var old = OldIndexes();
             if (old.Count == 0)
                 return;
 
@@ -222,28 +223,32 @@ public sealed partial class WitSqlEngine
         }
     }
 
+    /// <summary>
+    /// Refuses a database that <see cref="RewriteOldIndexKeys"/> would write to.
+    /// </summary>
+    /// <exception cref="WitOldIndexesException">Thrown when there is such an index.</exception>
+    private void RefuseOldIndexes()
+    {
+        lock (m_schema)
+        {
+            if (OldIndexes() is { Count: > 0 } old)
+                throw new WitOldIndexesException(old.Select(indexDef => indexDef.Name).ToList());
+        }
+    }
+
+    private List<DefinitionIndex> OldIndexes()
+    {
+        return m_database.SupportsIndexes ? m_schema.GetIndexes().Where(HasOldKeys).ToList() : [];
+    }
+
     private bool HasOldKeys(DefinitionIndex indexDef)
     {
         if (indexDef.KeyFormat >= DefinitionIndex.CURRENT_KEY_FORMAT)
             return false;
 
         var table = m_schema.GetTable(indexDef.TableName);
-        if (table == null)
-            return false;
 
-        for (var i = 0; i < indexDef.Columns.Count; i++)
-        {
-            // What an expression gives is known only row by row.
-            if (indexDef.ResolveColumnExpression(i) != null)
-                return true;
-
-            if (table.GetColumn(indexDef.Columns[i])?.Type
-                is WitDataType.Decimal or WitDataType.Guid
-                or WitDataType.Float16 or WitDataType.Float32 or WitDataType.Float64)
-                return true;
-        }
-
-        return false;
+        return table != null && indexDef.HasKeysThatChanged(table);
     }
 
     private static DefinitionIndex WithCurrentKeyFormat(DefinitionIndex indexDef)

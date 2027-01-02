@@ -204,6 +204,7 @@
                     <CheckBox Content="{DynamicResource S.Settings.AskDroppingObject}" IsChecked="{Binding Values.AskBeforeDroppingObject}"/>
                     <CheckBox Content="{DynamicResource S.Settings.AskUnfilteredWrite}" IsChecked="{Binding Values.AskBeforeUnfilteredWrite}"/>
                     <CheckBox Content="{DynamicResource S.Settings.AskLongScript}" IsChecked="{Binding Values.AskBeforeLongScript}"/>
+                    <CheckBox Content="{DynamicResource S.Settings.AskRewritingOldIndexes}" IsChecked="{Binding Values.AskBeforeRewritingOldIndexes}"/>
                 </StackPanel>
 
                 <!-- DIAGNOSTICS -->

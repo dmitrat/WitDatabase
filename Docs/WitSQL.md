@@ -1881,6 +1881,12 @@ so a statement kind added to WitSQL later is refused until it is judged safe.
 Both settings were **parsed and ignored before 5.0.0** — a write through a read-only connection
 succeeded.
 
+**A read-only connection may write to the file once**, when it is the first to open a database of 15.1.0 or before:
+the indexes over `DECIMAL`, `GUID`, `DOUBLE` and `FLOAT` columns and over expressions are written anew, and an earlier
+version cannot open the file afterwards. A database without such indexes is not written to and stays open to both
+versions. A tool that opens the database of another program should say `Rewrite Old Indexes=false`: a database that needs
+the writing is then refused with a `WitOldIndexesException`, which names the indexes, and nothing in it is changed.
+
 **Before 5.0.0** two things were different, and they pull in opposite directions.
 
 *Exclusivity was a side effect* of how each store happened to open its files: a B+Tree database refused a

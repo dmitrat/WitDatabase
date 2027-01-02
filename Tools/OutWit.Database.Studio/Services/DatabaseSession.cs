@@ -79,7 +79,13 @@ public sealed partial class DatabaseSession : IDatabaseSession, IDisposable
 
         try
         {
-            var connectionString = Connection.BuildConnectionString();
+            var connectionString = new WitDbConnectionStringBuilder(Connection.BuildConnectionString());
+
+            // The database usually belongs to another program. The engine would write its old indexes anew
+            // while opening it, and that program could not open its own file afterwards - so a database that
+            // needs it is refused here, and ApplicationViewModel asks the person.
+            if (!Connection.MayRewriteOldIndexes)
+                connectionString.RewriteOldIndexes = false;
 
             // ToLogString, never BuildConnectionString: the latter carries ";Password=..." and this
             // line reaches %AppData%\WitDatabase.Studio\logs\studio.log - the file users are asked to
@@ -87,7 +93,7 @@ public sealed partial class DatabaseSession : IDatabaseSession, IDisposable
             m_logger.LogInformation("Attempting to connect with connection string: {ConnectionString}",
                 Connection.ToLogString());
 
-            m_connection = new WitDbConnection(connectionString);
+            m_connection = new WitDbConnection(connectionString.ConnectionString);
 
             await m_connection.OpenAsync(ct);
 

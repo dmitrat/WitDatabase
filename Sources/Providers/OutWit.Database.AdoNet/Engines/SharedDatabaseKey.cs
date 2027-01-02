@@ -40,6 +40,10 @@ internal static class SharedDatabaseKey
         // reader alongside writers is exactly what a consumer reaches for.
         "Read Only",
 
+        // Asked once, when the database is opened, and it changes nothing for who comes later: the indexes are
+        // either in the form of this version by then or the first connection was refused.
+        "Rewrite Old Indexes",
+
         // Mode is safe to exclude, but only because of what its four values do here. Memory never
         // reaches this comparison at all - TryResolve returns null for it, so those connections do not
         // share. ReadOnly is the session-level flag above. ReadWriteCreate and ReadWrite differ only in

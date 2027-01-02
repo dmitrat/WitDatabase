@@ -40,7 +40,13 @@ public enum ConfirmationKind
     UnfilteredWrite,
 
     /// <summary>A script with many statements. <c>Settings.AskBeforeLongScript</c>.</summary>
-    LongScript
+    LongScript,
+
+    /// <summary>
+    /// A database whose indexes have to be written anew before it opens, after which the version that wrote
+    /// it cannot open it. <c>Settings.AskBeforeRewritingOldIndexes</c>.
+    /// </summary>
+    RewritingOldIndexes
 }
 
 /// <summary>
@@ -57,11 +63,13 @@ public enum ConfirmationKind
 /// information, and leaving the section out would make an empty list indistinguishable from a list
 /// nobody looked for.
 /// </param>
+/// <param name="Proceed">What the button that goes ahead says, already localised; "Delete" without it.</param>
 public sealed record DestructiveAction(
     ConfirmationKind Kind,
     string Headline,
     string? Sql,
-    IReadOnlyList<string> Consequences);
+    IReadOnlyList<string> Consequences,
+    string? Proceed = null);
 
 /// <summary>
 /// Every question Studio asks before losing something. Behind an interface because the ViewModel layer

@@ -24,6 +24,7 @@ namespace OutWit.Database.AdoNet;
 /// <item><term>Isolation Level</term><description>Default transaction isolation level</description></item>
 /// <item><term>MVCC</term><description>Enable Multi-Version Concurrency Control</description></item>
 /// <item><term>Transactions</term><description>Enable transaction support</description></item>
+/// <item><term>Rewrite Old Indexes</term><description>Whether indexes of 15.1.0 or before may be written anew when the database is opened</description></item>
 /// </list>
 /// <para>All other parameters are passed through to provider factories via ProviderParameters.</para>
 /// </remarks>
@@ -50,6 +51,7 @@ public sealed class WitDbConnectionStringBuilder : DbConnectionStringBuilder
     private const string KEY_DATA_SOURCE = "Data Source";
     private const string KEY_MODE = "Mode";
     private const string KEY_READ_ONLY = "Read Only";
+    private const string KEY_REWRITE_OLD_INDEXES = "Rewrite Old Indexes";
     private const string KEY_ENLIST = "Enlist";
     private const string KEY_CONNECTION_TIMEOUT = "Connection Timeout";
     
@@ -225,7 +227,7 @@ public sealed class WitDbConnectionStringBuilder : DbConnectionStringBuilder
     {
         var coreKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            KEY_DATA_SOURCE, KEY_MODE, KEY_READ_ONLY, KEY_ENLIST, KEY_CONNECTION_TIMEOUT,
+            KEY_DATA_SOURCE, KEY_MODE, KEY_READ_ONLY, KEY_REWRITE_OLD_INDEXES, KEY_ENLIST, KEY_CONNECTION_TIMEOUT,
             KEY_STORE, KEY_ENCRYPTION, KEY_PASSWORD, KEY_USER, KEY_CACHE, KEY_JOURNAL,
             KEY_ISOLATION_LEVEL, KEY_MVCC, KEY_TRANSACTIONS, KEY_SYNCHRONOUS_COMMIT,
             KEY_POOLING, KEY_MIN_POOL_SIZE, KEY_MAX_POOL_SIZE, KEY_DEFAULT_TIMEOUT
@@ -270,6 +272,21 @@ public sealed class WitDbConnectionStringBuilder : DbConnectionStringBuilder
     {
         get => GetValue(KEY_READ_ONLY, false);
         set => SetValue(KEY_READ_ONLY, value);
+    }
+
+    /// <summary>
+    /// Gets or sets whether indexes that 15.1.0 or an earlier version wrote may be written anew when the database
+    /// is opened.
+    /// </summary>
+    /// <remarks>
+    /// True by default. An earlier version cannot open the file afterwards, so a tool that opens the database of
+    /// another program says <c>false</c>, gets a <see cref="OutWit.Database.Exceptions.WitOldIndexesException"/>
+    /// before anything is written, and can ask whoever sits in front of it.
+    /// </remarks>
+    public bool RewriteOldIndexes
+    {
+        get => GetValue(KEY_REWRITE_OLD_INDEXES, true);
+        set => SetValue(KEY_REWRITE_OLD_INDEXES, value);
     }
 
     /// <summary>
