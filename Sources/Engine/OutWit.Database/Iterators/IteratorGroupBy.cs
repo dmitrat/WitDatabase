@@ -1,3 +1,5 @@
+using System.Text;
+using OutWit.Database.Constants;
 using OutWit.Database.Context;
 using OutWit.Database.Expressions;
 using OutWit.Database.Interfaces;
@@ -23,15 +25,6 @@ namespace OutWit.Database.Iterators;
 /// </remarks>
 public sealed class IteratorGroupBy : IteratorBase
 {
-    #region Constants
-
-    private static readonly HashSet<string> AGGREGATE_FUNCTIONS = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "COUNT", "SUM", "AVG", "MIN", "MAX", "GROUP_CONCAT"
-    };
-
-    #endregion
-
     #region Fields
 
     private readonly IResultIterator m_source;
@@ -93,7 +86,7 @@ public sealed class IteratorGroupBy : IteratorBase
         {
             var item = selectList[i];
             var name = item.Alias ?? GetColumnName(item.Expression, i);
-            var type = InferColumnType(item.Expression, sourceSchema);
+            var type = ExpressionTypes.Of(item.Expression, sourceSchema);
             schema.Add(new WitSqlColumnInfo { Name = name, Type = type });
         }
         return schema;
@@ -106,23 +99,6 @@ public sealed class IteratorGroupBy : IteratorBase
             WitSqlExpressionColumnRef col => col.ColumnName,
             WitSqlExpressionFunctionCall func => func.FunctionName,
             _ => $"column{index}"
-        };
-    }
-
-    private static WitSqlType InferColumnType(
-        WitSqlExpression? expression,
-        IReadOnlyList<WitSqlColumnInfo> sourceSchema)
-    {
-        var funcName = (expression as WitSqlExpressionFunctionCall)?.FunctionName.ToUpperInvariant();
-
-        return funcName switch
-        {
-            "COUNT" => WitSqlType.Integer,
-            "SUM" or "AVG" => WitSqlType.Real,
-
-            // A grouped column, MIN and MAX keep the type of what they are taken from. They all said
-            // "text", and a UNION with a number beside them was refused over it.
-            _ => IteratorProject.InferColumnType(expression, sourceSchema)
         };
     }
 
@@ -175,7 +151,7 @@ public sealed class IteratorGroupBy : IteratorBase
 
     private static bool IsAggregateFunction(WitSqlExpressionFunctionCall func)
     {
-        return AGGREGATE_FUNCTIONS.Contains(func.FunctionName);
+        return SqlFunctions.IsAggregate(func.FunctionName);
     }
 
     private void UpdateAggregate(Accumulator acc, WitSqlExpressionFunctionCall func, WitSqlRow row)
@@ -232,11 +208,11 @@ public sealed class IteratorGroupBy : IteratorBase
                     acc.Max = value;
                 break;
 
-            case "GROUP_CONCAT":
+            case "GROUP_CONCAT" or "STRING_AGG":
                 if (!value.IsNull)
                 {
-                    acc.Values ??= [];
-                    acc.Values.Add(value.AsString());
+                    var separator = acc.Text is null ? string.Empty : m_evaluator.SeparatorBefore(func, row);
+                    (acc.Text ??= new StringBuilder()).Append(separator).Append(value.AsString());
                 }
                 break;
         }
@@ -266,8 +242,8 @@ public sealed class IteratorGroupBy : IteratorBase
                 : WitSqlValue.Null,
             "MIN" => acc.Min ?? WitSqlValue.Null,
             "MAX" => acc.Max ?? WitSqlValue.Null,
-            "GROUP_CONCAT" => acc.Values != null
-                ? WitSqlValue.FromText(string.Join(",", acc.Values))
+            "GROUP_CONCAT" or "STRING_AGG" => acc.Text != null
+                ? WitSqlValue.FromText(acc.Text.ToString())
                 : WitSqlValue.Null,
             _ => WitSqlValue.Null
         };

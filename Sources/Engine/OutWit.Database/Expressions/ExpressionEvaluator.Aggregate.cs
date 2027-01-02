@@ -1,3 +1,4 @@
+using System.Text;
 using OutWit.Database.Constants;
 using OutWit.Database.Parser.Expressions;
 using OutWit.Database.Parser.Schema.Types;
@@ -104,7 +105,7 @@ public sealed partial class ExpressionEvaluator
             "AVG" => EvaluateAggregateAvg(func, groupRows),
             "MIN" => EvaluateAggregateMin(func, groupRows),
             "MAX" => EvaluateAggregateMax(func, groupRows),
-            "GROUP_CONCAT" => EvaluateAggregateGroupConcat(func, groupRows),
+            "GROUP_CONCAT" or "STRING_AGG" => EvaluateAggregateGroupConcat(func, groupRows),
             _ => WitSqlValue.Null
         };
     }
@@ -180,9 +181,41 @@ public sealed partial class ExpressionEvaluator
 
     private WitSqlValue EvaluateAggregateGroupConcat(WitSqlExpressionFunctionCall func, IReadOnlyList<WitSqlRow> groupRows)
     {
-        var values = ArgumentValues(func, groupRows).Select(value => value.AsString()).ToList();
+        var text = new StringBuilder();
+        var taken = func.IsDistinct ? new HashSet<WitSqlValue>() : null;
+        var isEmpty = true;
 
-        return values.Count == 0 ? WitSqlValue.Null : WitSqlValue.FromText(string.Join(",", values));
+        foreach (var row in groupRows)
+        {
+            var value = Evaluate(func.Arguments![0], row);
+            if (value.IsNull || taken?.Add(value) == false)
+                continue;
+
+            if (!isEmpty)
+                text.Append(SeparatorBefore(func, row));
+
+            text.Append(value.AsString());
+            isEmpty = false;
+        }
+
+        return isEmpty ? WitSqlValue.Null : WitSqlValue.FromText(text.ToString());
+    }
+
+    /// <summary>
+    /// What GROUP_CONCAT puts before the value of a row that is not the first: its second argument, which
+    /// may be another one in every row, nothing where that is NULL, and a comma without one.
+    /// </summary>
+    /// <param name="func">The call.</param>
+    /// <param name="row">The row.</param>
+    /// <returns>The separator.</returns>
+    internal string SeparatorBefore(WitSqlExpressionFunctionCall func, WitSqlRow row)
+    {
+        if (func.Arguments is not { Count: > 1 })
+            return ",";
+
+        var separator = Evaluate(func.Arguments[1], row);
+
+        return separator.IsNull ? string.Empty : separator.AsString();
     }
 
     #endregion

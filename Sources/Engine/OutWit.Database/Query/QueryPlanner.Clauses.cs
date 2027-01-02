@@ -1,3 +1,4 @@
+using OutWit.Database.Constants;
 using OutWit.Database.Core.Interfaces;
 using OutWit.Database.Expressions;
 using OutWit.Database.Interfaces;
@@ -656,8 +657,7 @@ public sealed partial class QueryPlanner
     /// </summary>
     private static bool IsAggregateFunction(WitSqlExpressionFunctionCall func)
     {
-        var name = func.FunctionName.ToUpperInvariant();
-        return name is "COUNT" or "SUM" or "AVG" or "MIN" or "MAX" or "GROUP_CONCAT" or "STRING_AGG" or "ARRAY_AGG";
+        return SqlFunctions.IsAggregate(func.FunctionName);
     }
 
     #endregion

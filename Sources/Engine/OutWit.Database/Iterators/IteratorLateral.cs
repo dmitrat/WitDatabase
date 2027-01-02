@@ -46,7 +46,6 @@ public sealed class IteratorLateral : IteratorBase
     private IResultIterator? m_right;
     private WitSqlRow m_outerRow;
     private bool m_outerRowEmitted;
-    private bool m_hasOuterRow;
 
     #endregion
 
@@ -85,7 +84,6 @@ public sealed class IteratorLateral : IteratorBase
         m_left.Open();
 
         m_right = null;
-        m_hasOuterRow = false;
         m_outerRowEmitted = false;
     }
 
@@ -112,7 +110,6 @@ public sealed class IteratorLateral : IteratorBase
                 return false;
 
             m_outerRow = m_left.Current;
-            m_hasOuterRow = true;
             m_outerRowEmitted = false;
             OpenRight();
         }
@@ -122,7 +119,6 @@ public sealed class IteratorLateral : IteratorBase
     {
         CloseRight();
         m_left.Reset();
-        m_hasOuterRow = false;
         base.Reset();
     }
 

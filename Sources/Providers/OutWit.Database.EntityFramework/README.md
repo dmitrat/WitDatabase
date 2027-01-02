@@ -249,6 +249,8 @@ The provider translates common LINQ methods to WitSQL:
 - `Substring()`, `Replace()`, `Contains()`, `StartsWith()`, `EndsWith()`
 - `IndexOf()`, `Length`, `Concat()`, `IsNullOrEmpty()`, `IsNullOrWhiteSpace()`
 
+`StartsWith()` and `EndsWith()` are a `LIKE` and do not tell upper case from lower case; `Contains()` does.
+
 ### Math Methods
 - `Abs()`, `Ceiling()`, `Floor()`, `Round()`, `Truncate()`
 - `Pow()`, `Sqrt()`, `Log()`, `Log10()`, `Exp()`

@@ -184,7 +184,7 @@ public sealed partial class QueryPlanner
         if (expression is WitSqlExpressionColumnRef column)
         {
             if (!IsGroupedColumn(column.ColumnName, grouping) && !IsSelectAlias(column.ColumnName, aliases))
-                throw ColumnIsNotGrouped(column.ColumnName);
+                throw ColumnIsNotGrouped(column.ColumnName, grouping);
 
             return;
         }
@@ -216,7 +216,7 @@ public sealed partial class QueryPlanner
             if (IsInside(nested, expression, grouping))
                 continue;
 
-            throw ColumnIsNotGrouped(nested.ColumnName);
+            throw ColumnIsNotGrouped(nested.ColumnName, grouping);
         }
     }
 
@@ -268,9 +268,14 @@ public sealed partial class QueryPlanner
     private static bool IsSelectAlias(string columnName, IReadOnlyList<string> aliases) =>
         aliases.Any(alias => string.Equals(alias, columnName, StringComparison.OrdinalIgnoreCase));
 
-    private static InvalidOperationException ColumnIsNotGrouped(string columnName) =>
+    private static InvalidOperationException ColumnIsNotGrouped(
+        string columnName,
+        IReadOnlyList<WitSqlExpression> grouping) =>
         new($"Column '{columnName}' must appear in the GROUP BY clause or be used in an aggregate "
-            + "function.");
+            + "function."
+            + (grouping.Count == 0
+                ? " Without a GROUP BY the whole table is one group, in HAVING too; rows are chosen by WHERE."
+                : string.Empty));
 
     #endregion
 }

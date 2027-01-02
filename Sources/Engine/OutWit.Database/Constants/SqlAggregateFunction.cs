@@ -22,20 +22,20 @@ public sealed class SqlAggregateFunction : StringEnum<SqlAggregateFunction>
     /// <summary>
     /// AVG(expr) - calculates average of numeric values.
     /// </summary>
-    public static readonly SqlAggregateFunction Avg = new("AVG", "AVERAGE");
+    public static readonly SqlAggregateFunction Avg = new("AVG");
 
     /// <summary>
     /// MIN(expr) - finds minimum value.
     /// </summary>
-    public static readonly SqlAggregateFunction Min = new("MIN", "MINIMUM");
+    public static readonly SqlAggregateFunction Min = new("MIN");
 
     /// <summary>
     /// MAX(expr) - finds maximum value.
     /// </summary>
-    public static readonly SqlAggregateFunction Max = new("MAX", "MAXIMUM");
+    public static readonly SqlAggregateFunction Max = new("MAX");
 
     /// <summary>
-    /// GROUP_CONCAT(expr) - concatenates string values with separator.
+    /// GROUP_CONCAT(expr [, separator]) - concatenates string values with a separator, a comma by default.
     /// </summary>
     public static readonly SqlAggregateFunction GroupConcat = new("GROUP_CONCAT", "STRING_AGG");
 

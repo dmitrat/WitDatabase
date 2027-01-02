@@ -1,9 +1,11 @@
 using OutWit.Database.Context;
 using OutWit.Database.Core.Interfaces;
 using OutWit.Database.Definitions;
+using OutWit.Database.Expressions;
 using OutWit.Database.Interfaces;
 using OutWit.Database.Iterators;
 using OutWit.Database.Parser;
+using OutWit.Database.Parser.Statements;
 using OutWit.Database.Sql;
 using OutWit.Database.Statements;
 using OutWit.Database.Types;
@@ -99,30 +101,45 @@ public sealed partial class WitSqlEngine
     /// </example>
     public WitSqlEngineStatement Prepare(string sql)
     {
-        // Try to get cached parsed statement
-        IReadOnlyList<Parser.Statements.WitSqlStatement> statements;
-        
-        if (m_planCache.TryGet(sql, out var cachedEntry) && cachedEntry != null)
-        {
-            // Use cached parsed statement
-            statements = [cachedEntry.Statement];
-        }
-        else
-        {
-            // Parse and cache
-            statements = WitSql.Parse(sql);
-            if (statements.Count == 0)
-                throw new InvalidOperationException("No SQL statement found");
-
-            // Cache single statements
-            if (statements.Count == 1)
-            {
-                m_planCache.Add(sql, statements[0]);
-            }
-        }
+        var statements = StatementsOf(sql);
 
         return new WitSqlEngineStatement(this, statements, sql);
     }
+
+    /// <summary>
+    /// The statements of a text: those the cache keeps for it, or those the parser reads, whose function
+    /// calls are checked once, here.
+    /// </summary>
+    /// <param name="sql">The text.</param>
+    /// <returns>At least one statement.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// The text holds no statement, or a function is called with a number of arguments it does not take.
+    /// </exception>
+    /// <exception cref="NotSupportedException">A query calls a function there is not.</exception>
+    private IReadOnlyList<WitSqlStatement> StatementsOf(string sql)
+    {
+        if (m_planCache.TryGet(sql, out var cachedEntry) && cachedEntry != null)
+            return [cachedEntry.Statement];
+
+        var statements = WitSql.Parse(sql);
+        if (statements.Count == 0)
+            throw new InvalidOperationException("No SQL statement found");
+
+        foreach (var statement in statements)
+            ExpressionFunctionArguments.Check(statement, IsDefinedFunction);
+
+        // One statement of several may make the function that the next one calls, so a name that is not
+        // there yet is a mistake only where the statement stands alone. Those are cached too.
+        if (statements.Count == 1)
+        {
+            ExpressionFunctions.RefuseUnknown(statements[0], IsDefinedFunction);
+            m_planCache.Add(sql, statements[0]);
+        }
+
+        return statements;
+    }
+
+    private bool IsDefinedFunction(string name) => GetFunction(name) is not null;
 
     #endregion
 

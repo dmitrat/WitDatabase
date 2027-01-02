@@ -118,7 +118,7 @@ public sealed class IteratorStreamingAggregate : IteratorBase
         {
             var item = selectList[i];
             var name = item.Alias ?? GetColumnName(item.Expression, i);
-            var type = InferColumnType(item.Expression, sourceSchema);
+            var type = ExpressionTypes.Of(item.Expression, sourceSchema);
             schema.Add(new WitSqlColumnInfo { Name = name, Type = type });
         }
 
@@ -131,22 +131,6 @@ public sealed class IteratorStreamingAggregate : IteratorBase
         {
             WitSqlExpressionFunctionCall func => func.FunctionName,
             _ => $"column{index}"
-        };
-    }
-
-    private static WitSqlType InferColumnType(
-        WitSqlExpression? expression,
-        IReadOnlyList<WitSqlColumnInfo> sourceSchema)
-    {
-        var funcName = (expression as WitSqlExpressionFunctionCall)?.FunctionName.ToUpperInvariant();
-
-        return funcName switch
-        {
-            "COUNT" => WitSqlType.Integer,
-            "SUM" or "AVG" => WitSqlType.Real,
-
-            // MIN and MAX have the type of what they are taken from.
-            _ => IteratorProject.InferColumnType(expression, sourceSchema)
         };
     }
 

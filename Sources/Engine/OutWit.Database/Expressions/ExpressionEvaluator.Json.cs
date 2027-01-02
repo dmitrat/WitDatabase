@@ -1,4 +1,5 @@
 using System.Text.Json;
+using OutWit.Database.Parser.Expressions;
 using OutWit.Database.Values;
 
 namespace OutWit.Database.Expressions;
@@ -128,7 +129,8 @@ public sealed partial class ExpressionEvaluator
     #region JSON_SET / JSON_INSERT / JSON_REPLACE / JSON_REMOVE
 
     /// <summary>
-    /// Evaluates JSON_SET(json, path, value) - sets value at path (creates if not exists, replaces if exists).
+    /// Evaluates JSON_SET(json, path, value [, path, value...]) - sets the value at each path (creates if not
+    /// exists, replaces if exists).
     /// </summary>
     private static WitSqlValue EvaluateJsonSet(WitSqlValue[] args)
     {
@@ -136,7 +138,8 @@ public sealed partial class ExpressionEvaluator
     }
 
     /// <summary>
-    /// Evaluates JSON_INSERT(json, path, value) - inserts value at path only if not exists.
+    /// Evaluates JSON_INSERT(json, path, value [, path, value...]) - inserts the value at each path only if not
+    /// exists.
     /// </summary>
     private static WitSqlValue EvaluateJsonInsert(WitSqlValue[] args)
     {
@@ -144,7 +147,8 @@ public sealed partial class ExpressionEvaluator
     }
 
     /// <summary>
-    /// Evaluates JSON_REPLACE(json, path, value) - replaces value at path only if exists.
+    /// Evaluates JSON_REPLACE(json, path, value [, path, value...]) - replaces the value at each path only if
+    /// exists.
     /// </summary>
     private static WitSqlValue EvaluateJsonReplace(WitSqlValue[] args)
     {
@@ -152,29 +156,11 @@ public sealed partial class ExpressionEvaluator
     }
 
     /// <summary>
-    /// Evaluates JSON_REMOVE(json, path) - removes value at path.
+    /// Evaluates JSON_REMOVE(json, path [, path...]) - removes the value at each path, one after the other.
     /// </summary>
     private static WitSqlValue EvaluateJsonRemove(WitSqlValue[] args)
     {
-        if (args.Length < 2 || args[0].IsNull || args[1].IsNull)
-            return args.Length > 0 ? args[0] : WitSqlValue.Null;
-
-        var json = EnsureJson(args[0]);
-        if (json.IsNull)
-            return WitSqlValue.Null;
-
-        if (!JsonPath.TryParse(args[1].AsString(), out var steps))
-            return args[0];
-
-        try
-        {
-            using var doc = JsonDocument.Parse(json.AsString());
-            return WitSqlValue.FromJsonString(new JsonPathEditor(steps).Remove(doc.RootElement));
-        }
-        catch
-        {
-            return args[0];
-        }
+        return ChangeJson(args, 1, static (steps, _, root) => new JsonPathEditor(steps).Remove(root));
     }
 
     #endregion
@@ -212,6 +198,9 @@ public sealed partial class ExpressionEvaluator
         writer.WriteStartObject();
         for (int i = 0; i + 1 < args.Length; i += 2)
         {
+            if (args[i].IsNull)
+                throw new InvalidOperationException("JSON_OBJECT: the name of a property is NULL.");
+
             var key = args[i].AsString();
             var value = args[i + 1];
             writer.WritePropertyName(key);
@@ -253,35 +242,74 @@ public sealed partial class ExpressionEvaluator
     }
 
     /// <summary>
-    /// Modifies JSON at specified path.
+    /// The arguments for the functions that put values into a document, in which an object or an array out
+    /// of <c>JSON_QUERY</c> is JSON again. The function answers a text, and a text is written between
+    /// quotation marks.
+    /// </summary>
+    private static WitSqlValue[] WithJsonParts(WitSqlExpressionFunctionCall func, WitSqlValue[] args)
+    {
+        return args
+            .Select((arg, index) => arg.Type == Types.WitSqlType.Text && IsJsonQuery(func.Arguments![index])
+                ? EnsureJson(arg)
+                : arg)
+            .ToArray();
+    }
+
+    private static bool IsJsonQuery(WitSqlExpression expression) =>
+        expression is WitSqlExpressionFunctionCall call
+        && call.FunctionName.Equals("JSON_QUERY", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Writes the values behind the document at the paths before them.
     /// </summary>
     private static WitSqlValue ModifyJson(WitSqlValue[] args, bool insertOnly, bool replaceOnly)
     {
-        if (args.Length < 3 || args[0].IsNull || args[1].IsNull)
-            return args.Length > 0 ? args[0] : WitSqlValue.Null;
+        return ChangeJson(args, 2, (steps, value, root) => new JsonPathEditor(steps).Set(
+            root,
+            writer => WriteJsonValue(writer, value),
+            replace: !insertOnly,
+            create: !replaceOnly));
+    }
 
-        var json = EnsureJson(args[0]);
-        if (json.IsNull)
-            return WitSqlValue.Null;
+    /// <summary>
+    /// Changes a document at each of the paths behind it, one after the other.
+    /// </summary>
+    /// <param name="args">The document, then a path, with a value behind it where <paramref name="step"/> is two.</param>
+    /// <param name="step">How many arguments one change takes.</param>
+    /// <param name="change">What makes the changed document of the steps of a path, the value and the document.</param>
+    /// <returns>
+    /// The document; NULL when it is NULL or no JSON, or when a path is NULL. A text that is no path, the
+    /// empty one too, changes nothing.
+    /// </returns>
+    private static WitSqlValue ChangeJson(
+        WitSqlValue[] args,
+        int step,
+        Func<IReadOnlyList<JsonPathStep>, WitSqlValue, JsonElement, string> change)
+    {
+        var result = args[0];
 
-        if (!JsonPath.TryParse(args[1].AsString(), out var steps))
-            return args[0];
-
-        var newValue = args[2];
-
-        try
+        for (var i = 1; i + step <= args.Length; i += step)
         {
-            using var doc = JsonDocument.Parse(json.AsString());
-            return WitSqlValue.FromJsonString(new JsonPathEditor(steps).Set(
-                doc.RootElement,
-                writer => WriteJsonValue(writer, newValue),
-                replace: !insertOnly,
-                create: !replaceOnly));
+            var json = EnsureJson(result);
+            if (json.IsNull || args[i].IsNull)
+                return WitSqlValue.Null;
+
+            var path = args[i].AsString();
+            if (path.Length == 0 || !JsonPath.TryParse(path, out var steps))
+                continue;
+
+            try
+            {
+                using var doc = JsonDocument.Parse(json.AsString());
+                result = WitSqlValue.FromJsonString(change(steps, args[i + step - 1], doc.RootElement));
+            }
+            catch
+            {
+                // The path leads to a place where nothing can be changed
+            }
         }
-        catch
-        {
-            return args[0];
-        }
+
+        return result;
     }
 
     /// <summary>

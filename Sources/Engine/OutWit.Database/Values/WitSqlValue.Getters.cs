@@ -167,7 +167,7 @@ namespace OutWit.Database.Values
         };
 
         /// <summary>
-        /// Gets the value as DateTime.
+        /// Gets the value as DateTime; a date is its first moment.
         /// </summary>
         /// <exception cref="InvalidCastException">If conversion is not possible.</exception>
         public DateTime AsDateTime() => m_type switch
@@ -176,6 +176,7 @@ namespace OutWit.Database.Values
             WitSqlType.Text => DateTime.TryParse((string)m_objectValue!, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var v) ? v : DateTime.MinValue,
             WitSqlType.Integer => new DateTime(m_intValue),
             WitSqlType.DateTimeOffset => ((DateTimeOffset)m_objectValue!).DateTime,
+            WitSqlType.DateOnly => DateOnly.FromDayNumber((int)m_intValue).ToDateTime(TimeOnly.MinValue),
             WitSqlType.Null => DateTime.MinValue,
             _ => ThrowInvalidCast<DateTime>()
         };

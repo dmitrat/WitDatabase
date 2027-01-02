@@ -43,12 +43,6 @@ internal static class ValidatorSetOperationSchema
     }
 
     /// <summary>
-    /// Checks if two SQL types are compatible for set operations.
-    /// </summary>
-    /// <param name="left">First type to check.</param>
-    /// <param name="right">Second type to check.</param>
-    /// <returns>True if types are compatible, false otherwise.</returns>
-    /// <summary>
     /// Validates that two schemas have the same number of columns.
     /// </summary>
     /// <param name="leftSchema">Schema of the left iterator.</param>
@@ -68,6 +62,12 @@ internal static class ValidatorSetOperationSchema
         }
     }
 
+    /// <summary>
+    /// Checks if two SQL types are compatible for set operations.
+    /// </summary>
+    /// <param name="left">First type to check.</param>
+    /// <param name="right">Second type to check.</param>
+    /// <returns>True if types are compatible, false otherwise.</returns>
     private static bool IsTypeCompatible(WitSqlType left, WitSqlType right)
     {
         // Same types are always compatible

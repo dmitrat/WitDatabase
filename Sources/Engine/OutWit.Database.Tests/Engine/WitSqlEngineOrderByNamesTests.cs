@@ -88,14 +88,4 @@ public sealed class WitSqlEngineOrderByNamesTests : WitSqlEngineTestsBase
     }
 
     #endregion
-
-    #region Tools
-
-    private string Rows(string sql)
-    {
-        return string.Join(" ", m_engine.Query(sql)
-            .Select(row => string.Join(",", row.Values.Select(value => value.IsNull ? "-" : value.AsString()))));
-    }
-
-    #endregion
 }

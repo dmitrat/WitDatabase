@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+### Functions do what the documentation says, or refuse
+
+- **A call with too few or too many arguments is refused**, and so is the name of a function that is not there, before a row
+  is read. An argument too many was passed over: `MIN(a, b)` answered the least `a` of the table. The least of several
+  values of one row is the new **`LEAST(a, b, ...)`**, and the greatest **`GREATEST`**. What is stored in a database - views,
+  triggers, `CHECK` conditions - goes on as it did.
+- **`HAVING` without `GROUP BY` is a condition.** It was passed over and every row came back. The whole table is one group
+  now, and a bare column in such a `HAVING` is refused with a word about `WHERE`.
+- **`JSON_SET`, `JSON_INSERT` and `JSON_REPLACE` write a `NULL` into the document.** `UPDATE T SET Doc = JSON_SET(Doc, '$.b',
+  NULL)` **erased the whole document**. They take several pairs of a path and a value, and `JSON_REMOVE` several paths.
+  A document from `JSON_QUERY` stays one inside `JSON_OBJECT` and the others; it became a text.
+- **`GROUP_CONCAT(x, sep)` puts the separator between the values.** It was always a comma. **`STRING_AGG(x, sep)`** is there
+  too; it was `NULL`.
+- **The parts of a date are read from a `DATE`, and those of a time from a `TIME` and an `INTERVAL`**: `YEAR`, `DAYOFYEAR`,
+  `HOUR` and the others, `DATEDIFF`, `STRFTIME`, `CAST(... AS DATETIME)`. They were refused.
+- **`DATEADD` adds a part of a day, an hour or a second, and numbers of any size.** `DATEADD('DAY', 1.5, At)` added one day,
+  and 3,000,000,000 seconds went backwards.
+- **`STRFTIME` leaves the text between the parts alone**, and knows `%j`, `%w`, `%W` and `%%`. `'year %Y'` was `24ear 2024`.
+- **`10.5 % 3` is 1.5**, and so is `MOD(10.5, 3)`. It was 1.
+- **A quotient with a `DECIMAL` in it is a `DECIMAL`**, and so are `AVG`, `ROUND`, `FLOOR`, `CEIL` and `TRUNC` of one. They were a
+  `DOUBLE` and lost what is behind the seventeenth digit.
+- **Bits of `NULL` are `NULL`.** `NULL & 1` was 0 and `~NULL` was -1.
+- `TRIM`, `LTRIM` and `RTRIM` take the characters to remove; `TRUNC(x, n)` cuts at a place; `LOG(base, x)` takes a base; `LPAD`
+  and `RPAD` repeat all of the filler; `ROUND(x, -2)` rounds to hundreds; `CONCAT_WS` leaves a `NULL` out; `FORMAT('Hello {0}',
+  Name)` puts the value in; `HEX` and `BASE64` of a text write its bytes; `TODATE` is there; `REPLACE` with an empty text, `SPACE`
+  and `REPEAT` with a number below zero do not fail.
+- **The type of a result column is the one of its values** for every function, for `CASE`, `COALESCE` and the operators on
+  bits. Many were said to be text, so a `DataTable` held numbers as strings, and a `UNION` of `MOD(N, 2)` with a number was
+  refused. A column that is only `NULL` is an `object` and can be loaded into a `DataTable`.
+
+**Entity Framework Core:**
+
+- **`Math.Min(x.A, x.B)` and `Math.Max` are `LEAST` and `GREATEST`.** They went out as the aggregates `MIN` and `MAX`, and a query
+  with one answered a single row.
+- **`Math.Log(x, b)` keeps its base**; it was the natural logarithm.
+- **`x.At.Date`, the parts of a `DateOnly`, a `TimeOnly` and a `TimeSpan`, and `AddDays(1.5)` work**, as above.
+
+**If `JSON_SET`, `JSON_INSERT` or `JSON_REPLACE` was given a `NULL` in 15.1.0 or before**, the document of that row is `NULL`. The
+database does not hold it any more.
+
+`Accumulator.Values` is `Text`, and `SqlAggregateFunction` has no `AVERAGE`, `MINIMUM` and `MAXIMUM`: they never had an
+implementation.
+
 ### A subquery reads the rows around it, and a statement the tables before it
 
 - **A subquery in an `UPDATE` or a `DELETE` reads the row that is changed.** In `DELETE FROM A WHERE EXISTS (SELECT 1 FROM B

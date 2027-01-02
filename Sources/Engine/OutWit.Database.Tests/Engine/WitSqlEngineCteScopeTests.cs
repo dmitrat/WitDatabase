@@ -136,12 +136,4 @@ public sealed class WitSqlEngineCteScopeTests : WitSqlEngineTestsBase
     }
 
     #endregion
-
-    #region Tools
-
-    private string Rows(string sql) =>
-        string.Join(" ", m_engine.Query(sql).Select(row =>
-            string.Join(",", Enumerable.Range(0, row.ColumnCount).Select(i => row[i].IsNull ? "-" : row[i].AsString()))));
-
-    #endregion
 }

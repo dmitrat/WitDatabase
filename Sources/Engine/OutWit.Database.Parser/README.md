@@ -346,9 +346,9 @@ WitSqlNode (abstract)
 
 | Category | Functions |
 |----------|-----------|
-| Aggregate | `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `GROUP_CONCAT` |
+| Aggregate | `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `GROUP_CONCAT`, `STRING_AGG` |
 | String | `LENGTH`, `UPPER`, `LOWER`, `SUBSTR`, `TRIM`, `REPLACE`, `CONCAT`, etc. |
-| Numeric | `ABS`, `ROUND`, `FLOOR`, `CEIL`, `POWER`, `SQRT`, `MOD`, etc. |
+| Numeric | `ABS`, `ROUND`, `FLOOR`, `CEIL`, `POWER`, `SQRT`, `MOD`, `LEAST`, `GREATEST`, etc. |
 | Date/Time | `NOW`, `YEAR`, `MONTH`, `DAY`, `DATEADD`, `DATEDIFF`, etc. |
 | Conversion | `CAST`, `CONVERT`, `TOSTRING`, `TOINT`, `HEX`, `BASE64`, etc. |
 | Null | `COALESCE`, `NULLIF`, `IFNULL`, `NVL` |

@@ -422,7 +422,7 @@ public sealed partial class StatementExecutor
             else if (item.Expression != null)
             {
                 var name = item.Alias ?? GetSelectExpressionName(item.Expression);
-                var columnType = IteratorProject.InferColumnType(item.Expression, columns);
+                var columnType = ExpressionTypes.Of(item.Expression, columns);
                 schema.Add(new WitSqlColumnInfo
                 {
                     Name = name,

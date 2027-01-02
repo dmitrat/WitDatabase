@@ -19,13 +19,15 @@ public sealed partial class ExpressionEvaluator
     /// Two groups. First, the functions whose entire purpose is to inspect or replace a NULL.
     /// Second, the JSON constructors and inspectors: JSON has a null of its own, so
     /// <c>JSON_ARRAY(1, NULL, 'hello')</c> must build <c>[1,null,"hello"]</c> rather than collapse,
-    /// and <c>JSON_TYPE(NULL)</c> must answer "null" rather than return SQL NULL.
+    /// and <c>JSON_TYPE(NULL)</c> must answer "null" rather than return SQL NULL. The same null is what
+    /// <c>JSON_SET(Doc, '$.a', NULL)</c> writes: answering NULL for the call, as in 15.1.0 and before,
+    /// made an <c>UPDATE</c> of one property lose the whole document.
     /// </remarks>
     private static readonly HashSet<string> NULL_TOLERANT_FUNCTIONS =
         new(StringComparer.OrdinalIgnoreCase)
         {
-            "COALESCE", "NULLIF", "IFNULL", "NVL", "TYPEOF",
-            "JSON_VALID", "JSON_TYPE", "JSON_ARRAY", "JSON_OBJECT"
+            "COALESCE", "NULLIF", "IFNULL", "NVL", "TYPEOF", "CONCAT_WS",
+            "JSON_VALID", "JSON_TYPE", "JSON_ARRAY", "JSON_OBJECT", "JSON_SET", "JSON_INSERT", "JSON_REPLACE"
         };
 
     #endregion
@@ -70,21 +72,25 @@ public sealed partial class ExpressionEvaluator
             // Numeric Functions
             "ABS" => EvaluateAbs(args),
             "ROUND" => EvaluateRound(args),
-            "FLOOR" => WitSqlValue.FromReal(Math.Floor(args[0].AsDouble())),
-            "CEIL" or "CEILING" => WitSqlValue.FromReal(Math.Ceiling(args[0].AsDouble())),
-            "TRUNC" or "TRUNCATE" => WitSqlValue.FromReal(Math.Truncate(args[0].AsDouble())),
+            "FLOOR" => ToWhole(args[0], Math.Floor, Math.Floor),
+            "CEIL" or "CEILING" => ToWhole(args[0], Math.Ceiling, Math.Ceiling),
+            "TRUNC" or "TRUNCATE" => EvaluateTruncate(args),
             "SQRT" => WitSqlValue.FromReal(Math.Sqrt(args[0].AsDouble())),
             "POWER" => WitSqlValue.FromReal(Math.Pow(args[0].AsDouble(), args[1].AsDouble())),
             "SIGN" => WitSqlValue.FromInt(Math.Sign(args[0].AsDouble())),
             "EXP" => WitSqlValue.FromReal(Math.Exp(args[0].AsDouble())),
-            "LOG" or "LN" => WitSqlValue.FromReal(Math.Log(args[0].AsDouble())),
+            "LOG" or "LN" => EvaluateLog(args),
             "LOG10" => WitSqlValue.FromReal(Math.Log10(args[0].AsDouble())),
             "LOG2" => WitSqlValue.FromReal(Math.Log2(args[0].AsDouble())),
-            "MOD" => WitSqlValue.FromInt(args[0].AsInt64() % args[1].AsInt64()),
+            "MOD" => args[0].Modulo(args[1]),
             "PI" => WitSqlValue.FromReal(Math.PI),
             "DEGREES" => WitSqlValue.FromReal(args[0].AsDouble() * (180.0 / Math.PI)),
             "RADIANS" => WitSqlValue.FromReal(args[0].AsDouble() * (Math.PI / 180.0)),
-            
+
+            // A function of the catalog by this name was there before these two were
+            "LEAST" when !IsInCatalog(func) => args.Min(),
+            "GREATEST" when !IsInCatalog(func) => args.Max(),
+
             // Trigonometric Functions
             "SIN" => WitSqlValue.FromReal(Math.Sin(args[0].AsDouble())),
             "COS" => WitSqlValue.FromReal(Math.Cos(args[0].AsDouble())),
@@ -99,18 +105,18 @@ public sealed partial class ExpressionEvaluator
             "OCTET_LENGTH" => WitSqlValue.FromInt(System.Text.Encoding.UTF8.GetByteCount(args[0].AsString())),
             "UPPER" => WitSqlValue.FromText(args[0].AsString().ToUpperInvariant()),
             "LOWER" => WitSqlValue.FromText(args[0].AsString().ToLowerInvariant()),
-            "TRIM" => WitSqlValue.FromText(args[0].AsString().Trim()),
-            "LTRIM" => WitSqlValue.FromText(args[0].AsString().TrimStart()),
-            "RTRIM" => WitSqlValue.FromText(args[0].AsString().TrimEnd()),
+            "TRIM" => WitSqlValue.FromText(args[0].AsString().Trim(CharactersToTrim(args))),
+            "LTRIM" => WitSqlValue.FromText(args[0].AsString().TrimStart(CharactersToTrim(args))),
+            "RTRIM" => WitSqlValue.FromText(args[0].AsString().TrimEnd(CharactersToTrim(args))),
             "SUBSTR" or "SUBSTRING" => EvaluateSubstring(args),
-            "REPLACE" => WitSqlValue.FromText(args[0].AsString().Replace(args[1].AsString(), args[2].AsString())),
+            "REPLACE" => EvaluateReplace(args),
             "INSTR" => WitSqlValue.FromInt(args[0].AsString().IndexOf(args[1].AsString(), StringComparison.Ordinal) + 1),
             "POSITION" => WitSqlValue.FromInt(args[1].AsString().IndexOf(args[0].AsString(), StringComparison.Ordinal) + 1),
             "REVERSE" => WitSqlValue.FromText(new string(args[0].AsString().Reverse().ToArray())),
             "CONCAT" => WitSqlValue.FromText(string.Concat(args.Select(a => a.AsString()))),
-            "CONCAT_WS" => WitSqlValue.FromText(string.Join(args[0].AsString(), args.Skip(1).Select(a => a.AsString()))),
-            "REPEAT" => WitSqlValue.FromText(string.Concat(Enumerable.Repeat(args[0].AsString(), (int)args[1].AsInt64()))),
-            "SPACE" => WitSqlValue.FromText(new string(' ', (int)args[0].AsInt64())),
+            "CONCAT_WS" => EvaluateConcatWithSeparator(args),
+            "REPEAT" => WitSqlValue.FromText(string.Concat(Enumerable.Repeat(args[0].AsString(), (int)Math.Max(0, args[1].AsInt64())))),
+            "SPACE" => WitSqlValue.FromText(new string(' ', (int)Math.Max(0, args[0].AsInt64()))),
             "LPAD" => EvaluateLPad(args),
             "RPAD" => EvaluateRPad(args),
             "LEFT" => EvaluateLeft(args),
@@ -126,17 +132,17 @@ public sealed partial class ExpressionEvaluator
             "CURRENT_DATE" => WitSqlValue.FromDateOnly(DateOnly.FromDateTime(DateTime.UtcNow)),
             "CURRENT_TIME" => WitSqlValue.FromTimeOnly(TimeOnly.FromDateTime(DateTime.UtcNow)),
             "DATE" => WitSqlValue.FromDateOnly(DateOnly.FromDateTime(args[0].AsDateTime())),
-            "TIME" => WitSqlValue.FromTimeOnly(TimeOnly.FromDateTime(args[0].AsDateTime())),
+            "TIME" => WitSqlValue.FromTimeOnly(TimeOnly.FromTimeSpan(TimeOf(args[0]))),
             "YEAR" => WitSqlValue.FromInt(args[0].AsDateTime().Year),
             "MONTH" => WitSqlValue.FromInt(args[0].AsDateTime().Month),
             "DAY" => WitSqlValue.FromInt(args[0].AsDateTime().Day),
-            "HOUR" => WitSqlValue.FromInt(args[0].AsDateTime().Hour),
-            "MINUTE" => WitSqlValue.FromInt(args[0].AsDateTime().Minute),
-            "SECOND" => WitSqlValue.FromInt(args[0].AsDateTime().Second),
+            "HOUR" => WitSqlValue.FromInt(TimeOf(args[0]).Hours),
+            "MINUTE" => WitSqlValue.FromInt(TimeOf(args[0]).Minutes),
+            "SECOND" => WitSqlValue.FromInt(TimeOf(args[0]).Seconds),
             // MILLISECOND and TOTAL_SECONDS were emitted by the EF Core translators for
             // DateTime.Millisecond and TimeSpan.TotalSeconds and had no implementation here, so the
             // query reached the engine and died with "Function not supported".
-            "MILLISECOND" or "MS" => WitSqlValue.FromInt(EvaluateMillisecond(args[0])),
+            "MILLISECOND" or "MS" => WitSqlValue.FromInt(TimeOf(args[0]).Milliseconds),
             "TOTAL_SECONDS" => WitSqlValue.FromReal(args[0].AsTimeSpan().TotalSeconds),
             "TOTAL_MINUTES" => WitSqlValue.FromReal(args[0].AsTimeSpan().TotalMinutes),
             "TOTAL_HOURS" => WitSqlValue.FromReal(args[0].AsTimeSpan().TotalHours),
@@ -163,9 +169,9 @@ public sealed partial class ExpressionEvaluator
 
             // Type Conversion & Encoding
             "TYPEOF" => WitSqlValue.FromText(args[0].Type.ToString()),
-            "HEX" => WitSqlValue.FromText(Convert.ToHexString(args[0].AsBlob())),
+            "HEX" => WitSqlValue.FromText(Convert.ToHexString(BytesOf(args[0]))),
             "UNHEX" => WitSqlValue.FromBlob(Convert.FromHexString(args[0].AsString())),
-            "BASE64" => WitSqlValue.FromText(Convert.ToBase64String(args[0].AsBlob())),
+            "BASE64" => WitSqlValue.FromText(Convert.ToBase64String(BytesOf(args[0]))),
             "UNBASE64" => WitSqlValue.FromBlob(Convert.FromBase64String(args[0].AsString())),
             "FORMAT" => EvaluateFormat(args),
             "CONVERT" => EvaluateConvert(args),
@@ -181,6 +187,7 @@ public sealed partial class ExpressionEvaluator
             // token the lexer defines rather than of the ones somebody thought to try.
             "TOBOOL" or "TOBOOLEAN" or "BOOL" => WitSqlValue.FromBool(args[0].AsBool()),
             "TODECIMAL" => WitSqlValue.FromDecimal(args[0].AsDecimal()),
+            "TODATE" => WitSqlValue.FromDateOnly(DateOnly.FromDateTime(args[0].AsDateTime())),
             "TODATETIME" => WitSqlValue.FromDateTime(args[0].AsDateTime()),
             "TOGUID" => WitSqlValue.FromGuid(args[0].AsGuid()),
 
@@ -203,16 +210,19 @@ public sealed partial class ExpressionEvaluator
             "JSON_TYPE" => EvaluateJsonType(args),
             "JSON_ARRAY_LENGTH" => EvaluateJsonArrayLength(args),
             "JSON_VALID" => EvaluateJsonValid(args),
-            "JSON_SET" => EvaluateJsonSet(args),
-            "JSON_INSERT" => EvaluateJsonInsert(args),
-            "JSON_REPLACE" => EvaluateJsonReplace(args),
+            "JSON_SET" => EvaluateJsonSet(WithJsonParts(func, args)),
+            "JSON_INSERT" => EvaluateJsonInsert(WithJsonParts(func, args)),
+            "JSON_REPLACE" => EvaluateJsonReplace(WithJsonParts(func, args)),
             "JSON_REMOVE" => EvaluateJsonRemove(args),
-            "JSON_ARRAY" => EvaluateJsonArray(args),
-            "JSON_OBJECT" => EvaluateJsonObject(args),
+            "JSON_ARRAY" => EvaluateJsonArray(WithJsonParts(func, args)),
+            "JSON_OBJECT" => EvaluateJsonObject(WithJsonParts(func, args)),
 
             _ => EvaluateUserDefined(func, args)
         };
     }
+
+    private bool IsInCatalog(WitSqlExpressionFunctionCall func) =>
+        m_context.Database.GetFunction(func.FunctionName) is not null;
 
     /// <summary>
     /// A user-defined function: substitute the arguments and evaluate the stored body.

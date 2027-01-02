@@ -21,6 +21,11 @@ public sealed partial class QueryPlanner
         if (select.GroupByClause != null && select.GroupByClause.Count > 0)
             return true;
 
+        // A HAVING makes one group of the whole table, whatever the SELECT list is. It was passed over:
+        // SELECT 'many' FROM T HAVING COUNT(*) > 100 answered a row for every row of T
+        if (select.HavingClause != null)
+            return true;
+
         return HasNonWindowAggregates(select.SelectList);
     }
 

@@ -59,7 +59,8 @@ namespace OutWit.Database.Values
         }
 
         /// <summary>
-        /// Divides this SqlValue by another.
+        /// Divides this SqlValue by another. A quotient with a DECIMAL in it is a DECIMAL, as a sum and a
+        /// product are; in 15.1.0 and before it was a DOUBLE and kept half of the digits.
         /// </summary>
         public WitSqlValue Divide(WitSqlValue other)
         {
@@ -75,20 +76,44 @@ namespace OutWit.Database.Values
                     return FromInt(m_intValue / other.m_intValue);
             }
 
+            if (IsDecimalOperation(other))
+            {
+                var exact = other.AsDecimal();
+                return exact == 0 ? Null : FromDecimal(AsDecimal() / exact);
+            }
+
             var divisor = other.AsDouble();
             return divisor == 0 ? Null : FromReal(AsDouble() / divisor);
         }
 
         /// <summary>
-        /// Computes modulo of this SqlValue by another.
+        /// Computes what is left of this SqlValue after its division by another, with the sign of this one.
+        /// In 15.1.0 and before the fractions of both were cut off first: 10.5 % 3 was 1.
         /// </summary>
         public WitSqlValue Modulo(WitSqlValue other)
         {
             if (IsNull || other.IsNull)
                 return Null;
 
+            if (IsDecimalOperation(other))
+            {
+                var exact = other.AsDecimal();
+                return exact == 0 ? Null : FromDecimal(AsDecimal() % exact);
+            }
+
+            if (IsRealOperation(other))
+            {
+                var real = other.AsDouble();
+                return real == 0 ? Null : FromReal(AsDouble() % real);
+            }
+
             var divisor = other.AsInt64();
-            return divisor == 0 ? Null : FromInt(AsInt64() % divisor);
+            return divisor switch
+            {
+                0 => Null,
+                -1 => FromInt(0), // long.MinValue % -1 overflows
+                _ => FromInt(AsInt64() % divisor)
+            };
         }
 
         /// <summary>

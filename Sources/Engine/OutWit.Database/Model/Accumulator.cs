@@ -1,3 +1,4 @@
+using System.Text;
 using OutWit.Common.Abstract;
 using OutWit.Common.Values;
 using OutWit.Database.Values;
@@ -21,7 +22,7 @@ public sealed class Accumulator : ModelBase
                && Sum.Is(other.Sum)
                && Min.Is(other.Min)
                && Max.Is(other.Max)
-               && ValuesEqual(Values, other.Values)
+               && string.Equals(Text?.ToString(), other.Text?.ToString())
                && DistinctValuesEqual(DistinctValues, other.DistinctValues);
     }
 
@@ -34,7 +35,7 @@ public sealed class Accumulator : ModelBase
             Sum = Sum,
             Min = Min,
             Max = Max,
-            Values = Values?.ToList(),
+            Text = Text is null ? null : new StringBuilder(Text.ToString()),
             DistinctValues = DistinctValues?.ToHashSet()
         };
     }
@@ -42,13 +43,6 @@ public sealed class Accumulator : ModelBase
     #endregion
 
     #region Functions
-
-    private static bool ValuesEqual(List<string>? a, List<string>? b)
-    {
-        if (a == null && b == null) return true;
-        if (a == null || b == null) return false;
-        return a.SequenceEqual(b);
-    }
 
     private static bool DistinctValuesEqual(HashSet<WitSqlValue>? a, HashSet<WitSqlValue>? b)
     {
@@ -82,9 +76,9 @@ public sealed class Accumulator : ModelBase
     public WitSqlValue? Max { get; set; }
 
     /// <summary>
-    /// Gets or sets the list of string values (for GROUP_CONCAT).
+    /// Gets or sets the text put together so far (for GROUP_CONCAT).
     /// </summary>
-    public List<string>? Values { get; set; }
+    public StringBuilder? Text { get; set; }
 
     /// <summary>
     /// Gets or sets the set of values taken already (for an aggregate with DISTINCT).

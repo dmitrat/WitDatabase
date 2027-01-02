@@ -1810,7 +1810,20 @@ says "text", whatever the value is. The value itself is right. Two things follow
 SELECT Id FROM T UNION ALL SELECT (SELECT MAX(N) FROM T);   -- "UNION column type mismatch at position 1"
 ```
 
-Write the type: `CAST((SELECT MAX(N) FROM T) AS BIGINT)`.
+Write the type: `CAST((SELECT MAX(N) FROM T) AS BIGINT)`. A call of a user-defined function is said to be text too.
+
+---
+
+## 36. The planner uses a primary key only for `WHERE Id = value`
+
+> **OPEN.** Measured 2027-01-02. The answers are right; it is a question of speed.
+
+A `SELECT`, an `UPDATE` or a `DELETE` whose whole condition is `Id = value` or `Id IN (...)` finds its rows by the key. Everything else
+about the key reads the table from its first row to its last: `Id = 5 AND V > 0`, `Id BETWEEN 5 AND 9`, `COUNT(*) ... WHERE Id =
+5`, a join on the key, and any condition on a key of several columns. `EXPLAIN` shows it as a table scan. In the same way an
+index over several columns is not used by a condition on the first of them alone with `=`.
+
+An index by the side is used: `CREATE UNIQUE INDEX IX_T_Id ON T (Id)`.
 
 ---
 

@@ -209,9 +209,5 @@ public sealed class WitSqlEngineSubqueryRowTests : WitSqlEngineTestsBase
         m_engine.Execute("INSERT INTO B VALUES (1, 2, 10), (2, 2, 20)");
     }
 
-    private string Rows(string sql) =>
-        string.Join(" ", m_engine.Query(sql).Select(row =>
-            string.Join(",", Enumerable.Range(0, row.ColumnCount).Select(i => row[i].IsNull ? "-" : row[i].AsString()))));
-
     #endregion
 }

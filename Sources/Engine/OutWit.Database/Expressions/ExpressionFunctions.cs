@@ -1,6 +1,7 @@
 using OutWit.Database.Parser.Analysis;
 using OutWit.Database.Parser.Expressions;
 using OutWit.Database.Parser.Nodes;
+using OutWit.Database.Parser.Statements;
 
 namespace OutWit.Database.Expressions;
 
@@ -52,13 +53,13 @@ internal static class ExpressionFunctions
             "CURRVAL", "D", "DATABASE", "DATE", "DATEADD", "DATEDIFF",
             "DATEONLY", "DATETIME", "DAY", "DAYOFWEEK", "DAYOFYEAR", "DD",
             "DECIMAL", "DEGREES", "DENSE_RANK", "DOUBLE", "EXP", "FIRST_VALUE",
-            "FLOAT", "FLOAT64", "FLOOR", "FORMAT", "GROUP_CONCAT", "GUID",
+            "FLOAT", "FLOAT64", "FLOOR", "FORMAT", "GREATEST", "GROUP_CONCAT", "GUID",
             "HEX", "HH", "HOUR", "IFNULL", "IIF", "INCREMENT",
             "INSTR", "INT", "INT16", "INT32", "INT64", "INT8",
             "INTEGER", "JSON_ARRAY", "JSON_ARRAY_LENGTH", "JSON_EXTRACT", "JSON_INSERT", "JSON_OBJECT",
             "JSON_QUERY", "JSON_REMOVE", "JSON_REPLACE", "JSON_SET", "JSON_TYPE", "JSON_VALID",
             "JSON_VALUE", "LAG", "LASTINCREMENT", "LAST_INSERT_ROWID", "LAST_VALUE", "LEAD",
-            "LEFT", "LEN", "LENGTH", "LN", "LOCALDATE", "LOCALTIME",
+            "LEAST", "LEFT", "LEN", "LENGTH", "LN", "LOCALDATE", "LOCALTIME",
             "LOCALTIMESTAMP", "LOG", "LOG10", "LOG2", "LOWER", "LPAD",
             "LTRIM", "M", "MAKEDATE", "MAKETIME", "MAX", "MI",
             "MILLISECOND", "MIN", "MINUTE", "MM", "MOD", "MONTH",
@@ -69,7 +70,7 @@ internal static class ExpressionFunctions
             "REPLACE", "REVERSE", "RIGHT", "ROUND", "ROWID", "ROW_NUMBER",
             "RPAD", "RTRIM", "S", "SECOND", "SHORT", "SIGN",
             "SIN", "SMALLINT", "SPACE", "SQRT", "SS", "STR",
-            "STRFTIME", "SUBSTR", "SUBSTRING", "SUM", "TAN", "TEXT",
+            "STRFTIME", "STRING_AGG", "SUBSTR", "SUBSTRING", "SUM", "TAN", "TEXT",
             "TIME", "TIMEONLY", "TIMESTAMP", "TINYINT", "TOBOOL", "TOBOOLEAN", "TODATE",
             "TODATETIME", "TODECIMAL", "TODOUBLE", "TOGUID", "TOINT", "TOREAL",
             "TOSTRING", "TOTAL_DAYS", "TOTAL_HOURS", "TOTAL_MILLISECONDS", "TOTAL_MINUTES", "TOTAL_SECONDS",
@@ -127,6 +128,31 @@ internal static class ExpressionFunctions
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Refuses a query, or a change of rows, that calls a function there is not, in itself or in a query
+    /// inside it.
+    /// </summary>
+    /// <remarks>
+    /// Evaluation refuses the call as well, but only when it comes to a row: over an empty table, or
+    /// where the <c>WHERE</c> lets nothing through, a misspelled name answered "no rows". Definitions
+    /// have their own rules for what they may name.
+    /// </remarks>
+    /// <param name="statement">The statement.</param>
+    /// <param name="isDefined">Whether the catalog holds a function of this name.</param>
+    /// <exception cref="NotSupportedException">A name is neither built in nor in the catalog.</exception>
+    public static void RefuseUnknown(WitSqlStatement statement, Func<string, bool> isDefined)
+    {
+        if (statement is not (WitSqlStatementSelect or WitSqlStatementInsert or WitSqlStatementUpdate
+            or WitSqlStatementDelete or WitSqlStatementMerge))
+            return;
+
+        if (FirstUnknownFunction(statement, isDefined) is { } unknown)
+            throw new NotSupportedException($"Function not supported: {unknown.ToUpperInvariant()}");
+
+        foreach (var nested in WitSqlNodes.NestedStatements(statement))
+            RefuseUnknown(nested, isDefined);
     }
 
     #endregion

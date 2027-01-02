@@ -114,11 +114,5 @@ public sealed class WitSqlEngineMergeRulesTests : WitSqlEngineTestsBase
         m_engine.Execute("INSERT INTO Child VALUES (1, 1)");
     }
 
-    private string Rows(string sql)
-    {
-        return string.Join(" ", m_engine.Query(sql)
-            .Select(row => string.Join(",", row.Values.Select(value => value.IsNull ? "-" : value.AsString()))));
-    }
-
     #endregion
 }

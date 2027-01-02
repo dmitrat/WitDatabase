@@ -296,26 +296,7 @@ public sealed partial class WitSqlEngine : IDatabase, IDisposable, IAsyncDisposa
         IDictionary<string, object?>? parameters,
         CancellationToken cancellationToken)
     {
-        // Try to get cached plan
-        IReadOnlyList<Parser.Statements.WitSqlStatement> statements;
-        if (m_planCache.TryGet(sql, out var cachedEntry) && cachedEntry != null)
-        {
-            // Use cached parsed statement
-            statements = [cachedEntry.Statement];
-        }
-        else
-        {
-            // Parse and cache
-            statements = WitSql.Parse(sql);
-            if (statements.Count == 0)
-                throw new InvalidOperationException("No SQL statement found");
-
-            // Cache single statements (multi-statement SQL is rare and not worth caching)
-            if (statements.Count == 1)
-            {
-                m_planCache.Add(sql, statements[0]);
-            }
-        }
+        var statements = StatementsOf(sql);
 
         if (m_readOnly)
             EnsureStatementsAreReadOnly(statements);

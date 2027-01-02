@@ -379,12 +379,5 @@ public sealed class WitSqlEngineReferentialActionsTests : WitSqlEngineTestsBase
         m_engine.Execute("INSERT INTO Child VALUES (1, 1), (2, 2)");
     }
 
-    /// <summary>
-    /// The rows a query gives, a blank between them, a comma between the columns, a dash for NULL.
-    /// </summary>
-    private string Rows(string sql) =>
-        string.Join(" ", m_engine.Query(sql).Select(row =>
-            string.Join(",", Enumerable.Range(0, row.ColumnCount).Select(i => row[i].IsNull ? "-" : row[i].AsString()))));
-
     #endregion
 }
