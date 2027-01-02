@@ -1,5 +1,20 @@
 ﻿# Changelog
 
+## Unreleased
+
+### Entity Framework Core: the least and the greatest of a row
+
+- **`Math.Min(x.A, x.B)`, `Math.Max`, `EF.Functions.Least` and `EF.Functions.Greatest` are worked out by the database**, as `LEAST`
+  and `GREATEST`. In a `Where` or an `OrderBy` they were refused with "could not be translated", and in a `Select` Entity
+  Framework worked out the first two itself from the columns.
+- **Corrected:** until now the section of 16.0.0 below said that such a query answered one row instead of all, and that
+  16.0.0 had mended it. Neither was so. The provider has a translation to the aggregate `MIN` in 15.1.0, but Entity
+  Framework never asks for it, so nobody got a wrong answer from it, and 16.0.0 did not change what these methods do.
+- The test that compares .NET with the database compared .NET with itself for nineteen of its 119 expressions. Each of them
+  has to reach the database now. The ten with `Math.Min` and `Math.Max` are the ones above; the nine others, such as
+  `DateOnly.AddDays`, `TimeOnly.AddHours` and `TimeSpan.Days`, are not translated and stand in a list of their own, which says
+  that they are refused and not answered wrongly.
+
 ## 16.0.0
 
 **Statements that changed the wrong rows or answered wrongly, and gave no error.** They were found by a mutation
@@ -17,7 +32,7 @@ any SQL you wrote yourself.** What each of them did, and what stands there now, 
   tell the two texts apart.
 - After a rolled-back change the rows were not found through an index, and a `UNIQUE` column took duplicates.
 - An `INSERT` of several rows that failed inside a transaction kept the rows before the failure.
-- With Entity Framework Core, `Math.Min(x.A, x.B)` in a query answered one row instead of all.
+- With Entity Framework Core, `Math.Log(x, b)` in a query was the natural logarithm, whatever `b` was.
 
 ### Why the major version
 
@@ -95,8 +110,6 @@ recursive `WITH` half as long again.
 
 **Entity Framework Core:**
 
-- **`Math.Min(x.A, x.B)` and `Math.Max` are `LEAST` and `GREATEST`.** They went out as the aggregates `MIN` and `MAX`, and a query
-  with one answered a single row.
 - **`Math.Log(x, b)` keeps its base**; it was the natural logarithm.
 - **`x.At.Date`, the parts of a `DateOnly`, a `TimeOnly` and a `TimeSpan`, and `AddDays(1.5)` work**, as above.
 
