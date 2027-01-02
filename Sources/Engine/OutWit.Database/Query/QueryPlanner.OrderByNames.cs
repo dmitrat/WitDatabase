@@ -129,10 +129,13 @@ public sealed partial class QueryPlanner
 
     private static bool NeedsSources(WitSqlExpression expression, HashSet<string> names)
     {
-        return !WitSqlColumnReferences.Collect(expression).All(names.Contains)
-               || WitSqlNodes.SelfAndDescendants(expression)
-                   .OfType<WitSqlExpressionFunctionCall>()
-                   .Any(call => call.Over is not null);
+        return WitSqlNodes.SelfAndDescendants(expression).Any(node => node switch
+        {
+            // The result has its columns without the names of the tables
+            WitSqlExpressionColumnRef column => column.TableName is not null || !names.Contains(column.ColumnName),
+            WitSqlExpressionFunctionCall call => call.Over is not null,
+            _ => false
+        });
     }
 
     #endregion
