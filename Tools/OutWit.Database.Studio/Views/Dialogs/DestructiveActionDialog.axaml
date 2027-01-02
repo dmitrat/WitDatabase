@@ -27,7 +27,7 @@
                       AutomationProperties.AutomationId="DestructiveConsequences">
             <ItemsControl.ItemTemplate>
                 <DataTemplate>
-                    <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,1"/>
+                    <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,3"/>
                 </DataTemplate>
             </ItemsControl.ItemTemplate>
         </ItemsControl>
