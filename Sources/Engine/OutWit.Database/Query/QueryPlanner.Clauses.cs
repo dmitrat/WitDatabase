@@ -287,7 +287,7 @@ public sealed partial class QueryPlanner
             if (position < 1 || position > visible.Length)
                 throw PositionIsNotInTheSelectList(position, visible.Length);
 
-            return new WitSqlExpressionColumnRef { ColumnName = visible[(int)(position - 1)].Name };
+            return ReferenceTo(visible[(int)(position - 1)], sourceSchema);
         }
 
         if (position < 1 || position > selectList.Count)

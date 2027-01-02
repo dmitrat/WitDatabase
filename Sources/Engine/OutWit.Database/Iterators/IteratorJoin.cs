@@ -21,6 +21,8 @@ public sealed class IteratorJoin : IteratorBase
     private readonly JoinType m_joinType;
     private readonly WitSqlExpression? m_onCondition;
     private readonly ExpressionEvaluator m_evaluator;
+    private readonly JoinRowBuilder m_rows;
+    private readonly bool m_isSwapped;
 
     private List<WitSqlRow>? m_rightRows;
     private int m_rightIndex;
@@ -43,18 +45,33 @@ public sealed class IteratorJoin : IteratorBase
     /// <param name="joinType">The type of join to perform.</param>
     /// <param name="onCondition">The ON condition expression (null for CROSS JOIN).</param>
     /// <param name="context">The execution context.</param>
+    /// <param name="isSwapped">
+    /// Whether the sides are given the other way round than the query writes them, which costs less for
+    /// some. The rows have their columns as written all the same.
+    /// </param>
     public IteratorJoin(
         IResultIterator left,
         IResultIterator right,
         JoinType joinType,
         WitSqlExpression? onCondition,
-        ContextExecution context)
+        ContextExecution context,
+        bool isSwapped = false)
     {
         m_left = left;
         m_right = right;
         m_joinType = joinType;
         m_onCondition = onCondition;
         m_evaluator = new ExpressionEvaluator(context);
+        m_isSwapped = isSwapped;
+
+        if (isSwapped)
+        {
+            m_rows = new JoinRowBuilder(right.Schema, left.Schema);
+            Schema = JoinSchema.Build(right.Schema, left.Schema, joinType);
+            return;
+        }
+
+        m_rows = new JoinRowBuilder(left.Schema, right.Schema);
         Schema = JoinSchema.Build(left.Schema, right.Schema, joinType);
     }
 
@@ -71,97 +88,9 @@ public sealed class IteratorJoin : IteratorBase
         return !result.IsNull && result.AsBool();
     }
 
-    private WitSqlRow CombineRows(WitSqlRow left, WitSqlRow right)
+    private WitSqlRow CombineRows(WitSqlRow? left, WitSqlRow? right)
     {
-        var leftCount = m_left.Schema.Count;
-        var rightCount = m_right.Schema.Count;
-
-        // Calculate total columns: each side contributes simple names + qualified names
-        var columnCount = 0;
-        foreach (var col in m_left.Schema)
-            columnCount += col.TableName != null ? 2 : 1;
-        foreach (var col in m_right.Schema)
-            columnCount += col.TableName != null ? 2 : 1;
-
-        var columns = new string[columnCount];
-        var values = new WitSqlValue[columnCount];
-        var index = 0;
-
-        // Add left columns
-        AddColumnsFromSchema(m_left.Schema, left, columns, values, ref index);
-
-        // Add right columns
-        AddColumnsFromSchema(m_right.Schema, right, columns, values, ref index);
-
-        return new WitSqlRow(values, columns);
-    }
-
-    private static void AddColumnsFromSchema(
-        IReadOnlyList<WitSqlColumnInfo> schema,
-        WitSqlRow row,
-        string[] columns,
-        WitSqlValue[] values,
-        ref int index)
-    {
-        foreach (var col in schema)
-        {
-            // Try to get value - first by qualified name, then by simple name
-            WitSqlValue value;
-            var qualifiedName = col.TableName != null ? $"{col.TableName}.{col.Name}" : null;
-
-            if (qualifiedName != null && row.TryGetValue(qualifiedName, out value))
-            {
-                // Found by qualified name
-            }
-            else if (row.TryGetValue(col.Name, out value))
-            {
-                // Found by simple name
-            }
-            else
-            {
-                value = WitSqlValue.Null;
-            }
-
-            // Add simple name
-            columns[index] = col.Name;
-            values[index] = value;
-            index++;
-
-            // Add qualified name if table name exists
-            if (col.TableName != null)
-            {
-                columns[index] = qualifiedName!;
-                values[index] = value;
-                index++;
-            }
-        }
-    }
-
-    private WitSqlRow CreateNullRow(IReadOnlyList<WitSqlColumnInfo> schema)
-    {
-        var columnCount = 0;
-        foreach (var col in schema)
-            columnCount += col.TableName != null ? 2 : 1;
-
-        var columns = new string[columnCount];
-        var values = new WitSqlValue[columnCount];
-        var index = 0;
-
-        foreach (var col in schema)
-        {
-            columns[index] = col.Name;
-            values[index] = WitSqlValue.Null;
-            index++;
-
-            if (col.TableName != null)
-            {
-                columns[index] = $"{col.TableName}.{col.Name}";
-                values[index] = WitSqlValue.Null;
-                index++;
-            }
-        }
-
-        return new WitSqlRow(values, columns);
+        return m_isSwapped ? m_rows.Combine(right, left) : m_rows.Combine(left, right);
     }
 
     #endregion
@@ -252,7 +181,7 @@ public sealed class IteratorJoin : IteratorBase
             // If left row didn't match any right row, emit null-padded row
             if (!m_leftMatched)
             {
-                m_current = CombineRows(m_left.Current, CreateNullRow(m_right.Schema));
+                m_current = CombineRows(m_left.Current, null);
                 m_leftMatched = true;
                 return true;
             }
@@ -339,7 +268,7 @@ public sealed class IteratorJoin : IteratorBase
             // If left row didn't match any right row, emit null-padded row
             if (!m_leftMatched)
             {
-                m_current = CombineRows(m_left.Current, CreateNullRow(m_right.Schema));
+                m_current = CombineRows(m_left.Current, null);
                 m_leftMatched = true;
                 return true;
             }
@@ -361,7 +290,7 @@ public sealed class IteratorJoin : IteratorBase
         {
             if (!m_matchedRightIndices!.Contains(m_unmatchedRightIndex))
             {
-                m_current = CombineRows(CreateNullRow(m_left.Schema), m_rightRows[m_unmatchedRightIndex]);
+                m_current = CombineRows(null, m_rightRows[m_unmatchedRightIndex]);
                 m_unmatchedRightIndex++;
                 return true;
             }

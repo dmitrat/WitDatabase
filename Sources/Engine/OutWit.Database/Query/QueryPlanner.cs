@@ -515,7 +515,8 @@ public sealed partial class QueryPlanner
             // Note: Window functions have their own ORDER BY in OVER clause
             
             // Window function iterator processes all rows and computes window values
-            iterator = new IteratorWindow(iterator, select.SelectList, m_context);
+            // A star becomes its columns first, or it would be one item without an expression: a NULL
+            iterator = new IteratorWindow(iterator, ExpandStars(select.SelectList, iterator.Schema), m_context);
             
             // ORDER BY - apply after window functions for final ordering. IteratorWindow's schema is
             // the select list, so the row here already IS the output and no select list is passed:

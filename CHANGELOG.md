@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### `SELECT *` gives the columns of its tables
+
+- **`SELECT *` over a join answers with the right values.** It gave values of other columns, with the internal row
+  number among them: over `S (Id, A)` with (2, 20) and `S2 (X, Y)` with (2, 7), `SELECT * FROM S JOIN S2 ON S.Id = S2.X`
+  answered 1, 2, 20, 20. So did a view, a subquery, a `WITH` and a `UNION` of such a query, and `INSERT INTO ... SELECT *`
+  stored it. Every kind of join was affected. A list of named columns was right, and so is what Entity Framework
+  sends, which always names them.
+- **`a.*` gives the columns of `a`.** Alone over a join it was taken for `*`, and beside another item it gave nothing.
+  A star of a table that is not in the `FROM` is refused.
+- **A star beside a window function gives its columns.** `SELECT *, ROW_NUMBER() OVER (...)` gave one `NULL` for it.
+- **`SELECT *` over `CROSS APPLY`, `OUTER APPLY` and `LATERAL` gives its columns.** It gave none.
+- **The columns stand in the order the tables are written in**, also where the engine joins them in another order.
+
+**If you stored the result of a `SELECT *` over a join** with `INSERT INTO ... SELECT`, look at those rows:
+they hold what the query answered.
+
 ### A new name reaches everything that says the old one
 
 - **`ALTER TABLE ... RENAME TO` keeps the triggers and the foreign keys.** The triggers of a renamed table did not fire

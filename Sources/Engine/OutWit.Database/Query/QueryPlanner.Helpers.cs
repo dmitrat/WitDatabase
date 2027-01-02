@@ -179,7 +179,7 @@ public sealed partial class QueryPlanner
 
     private static bool IsSelectStar(IReadOnlyList<ClauseSelectItem> selectList)
     {
-        return selectList.Count == 1 && selectList[0].IsStar;
+        return selectList.Count == 1 && selectList[0].IsStar && selectList[0].TableName == null;
     }
 
     #endregion

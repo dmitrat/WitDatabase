@@ -29,7 +29,8 @@ public sealed partial class QueryPlanner
         // For multiple tables in FROM (implicit cross joins), optimize the order
         if (select.FromClause.Count > 1)
         {
-            return CreateOptimizedMultiTableIterator(select.FromClause, select.WhereClause);
+            return CreateOptimizedMultiTableIterator(select.FromClause, select.WhereClause,
+                select.SelectList.Any(item => item.IsStar));
         }
 
         // Single table source (may be a join)
@@ -42,7 +43,8 @@ public sealed partial class QueryPlanner
     /// </summary>
     private IResultIterator CreateOptimizedMultiTableIterator(
         IReadOnlyList<TableSource> tables, 
-        WitSqlExpression? whereClause)
+        WitSqlExpression? whereClause,
+        bool hasStar)
     {
         // A LATERAL item reads the row beside it, so it cannot be moved before the source it
         // reads - reordering is off whenever one is present. The optimiser has no way to know that
@@ -65,6 +67,7 @@ public sealed partial class QueryPlanner
 
         // Start with the first table source (with index optimization)
         var iterator = CreateTableSourceIterator(orderedTables[0], whereClause);
+        var widths = new List<int> { iterator.Schema.Count };
 
         // Handle implicit cross joins
         for (int i = 1; i < orderedTables.Count; i++)
@@ -81,9 +84,30 @@ public sealed partial class QueryPlanner
 
             var rightIterator = CreateTableSourceIterator(orderedTables[i], null);
             iterator = new IteratorJoin(iterator, rightIterator, JoinType.Cross, null, m_context);
+            widths.Add(rightIterator.Schema.Count);
         }
 
-        return iterator;
+        // A star gives the columns in the order the tables are written in, whatever order they are
+        // joined in. Every other list names its columns.
+        return hasStar && !orderedTables.SequenceEqual(tables)
+            ? new IteratorReorderColumns(iterator, PositionsAsWritten(tables, orderedTables, widths))
+            : iterator;
+    }
+
+    private static int[] PositionsAsWritten(
+        IReadOnlyList<TableSource> written,
+        IReadOnlyList<TableSource> joined,
+        IReadOnlyList<int> widths)
+    {
+        var positions = new List<int>();
+
+        foreach (var table in written)
+        {
+            var place = joined.TakeWhile(other => !ReferenceEquals(other, table)).Count();
+            positions.AddRange(Enumerable.Range(widths.Take(place).Sum(), widths[place]));
+        }
+
+        return positions.ToArray();
     }
 
     #endregion
@@ -278,7 +302,7 @@ public sealed partial class QueryPlanner
         if (joinOptimizer.ShouldSwapJoinSides(join))
         {
             // Swap left and right for better performance
-            return new IteratorJoin(right, left, join.JoinType, join.OnCondition, m_context);
+            return new IteratorJoin(right, left, join.JoinType, join.OnCondition, m_context, isSwapped: true);
         }
 
         return new IteratorJoin(left, right, join.JoinType, join.OnCondition, m_context);
