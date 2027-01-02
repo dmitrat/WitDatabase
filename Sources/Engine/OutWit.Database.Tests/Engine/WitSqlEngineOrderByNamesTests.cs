@@ -62,7 +62,7 @@ public sealed class WitSqlEngineOrderByNamesTests : WitSqlEngineTestsBase
 
     [TestCase("SELECT N, ROW_NUMBER() OVER (ORDER BY N) AS R FROM O ORDER BY Id", "30,3 20,2 10,1")]
     [TestCase("SELECT ROW_NUMBER() OVER (ORDER BY N) AS R FROM O ORDER BY S COLLATE NOCASE DESC, R", "1 3 2")]
-    [TestCase("SELECT Id FROM O ORDER BY Id", "1 2 3")]
+    [TestCase("SELECT a.N, ROW_NUMBER() OVER (ORDER BY a.Id) AS R FROM O a JOIN O b ON b.Id = 4 - a.Id ORDER BY b.N", "30,1 20,2 10,3")]
     [TestCase("SELECT Id, COUNT(*) OVER () AS C FROM O ORDER BY ROW_NUMBER() OVER (ORDER BY N)", "3,3 2,3 1,3")]
     [TestCase("SELECT Id, ROW_NUMBER() OVER (ORDER BY N) AS R FROM O ORDER BY 2", "3,1 2,2 1,3")]
     public void AQueryWithWindowsIsSortedByWhatItDoesNotGiveBackTest(string sql, string expected)
