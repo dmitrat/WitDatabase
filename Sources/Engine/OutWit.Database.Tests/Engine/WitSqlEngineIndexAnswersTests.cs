@@ -1,4 +1,6 @@
-using OutWit.Database.Engine;
+using System.Globalization;
+using OutWit.Database.Types;
+using OutWit.Database.Values;
 
 namespace OutWit.Database.Tests;
 
@@ -101,7 +103,18 @@ public sealed class WitSqlEngineIndexAnswersTests : WitSqlEngineTestsBase
 
     private string Ask(string question, string table)
     {
-        return string.Join(" ", m_engine.Query(question.Replace("@", table)).Select(row => row[0].IsNull ? "NULL" : row[0].AsString()));
+        return string.Join(" ", m_engine.Query(question.Replace("@", table)).Select(row => Text(row[0])));
+    }
+
+    private static string Text(WitSqlValue value)
+    {
+        // 1.5 and 1.50 are one number, and where two rows hold it either of them is the least.
+        return value.Type switch
+        {
+            WitSqlType.Null => "NULL",
+            WitSqlType.Decimal => value.AsDecimal().ToString("0.############", CultureInfo.InvariantCulture),
+            _ => value.AsString()
+        };
     }
 
     private static string NewValue(string type, Random random)
