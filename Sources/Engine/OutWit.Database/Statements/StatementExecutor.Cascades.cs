@@ -23,7 +23,7 @@ public sealed partial class StatementExecutor
 
     /// <summary>
     /// Rows the DELETE that is running will take as well: one of them that refers to another does
-    /// not hold it back.
+    /// not hold it back, and is not rewritten for it.
     /// </summary>
     private HashSet<(string Table, long RowId)> m_leavingRows = new();
 
@@ -99,6 +99,10 @@ public sealed partial class StatementExecutor
                 DeleteCascadedChildRow(childTable, rowId);
                 continue;
             }
+
+            // It goes in its own turn, so there is nothing to write into it.
+            if (m_leavingRows.Contains((childTable.Name, rowId)))
+                continue;
 
             var values = foreignKey.OnDelete == ReferenceAction.SetDefault
                 ? GetForeignKeyDefaults(childTable, foreignKey, childRow, oldValues, newValues: null)

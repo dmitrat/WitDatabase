@@ -33,7 +33,7 @@ the index is still there and the column holds duplicates.
 - **Foreign keys to a `UNIQUE` column of a table without a primary key** cascade. They did nothing.
 - **A row may refer to itself**, and follows its own key when that changes. `INSERT INTO Tree VALUES (1, 1)` was refused.
 - **`DELETE FROM Tree` empties a table that refers to itself.** With `NO ACTION` the first row that had a child refused it,
-  although the child was to go as well.
+  although the child was to go as well. With `SET NULL` and `SET DEFAULT` a row that goes as well is not rewritten first.
 - **A foreign key of several columns with `NULL` in one of them refers to nothing**, as the standard has it. It was refused.
 
 ### Aggregates with `DISTINCT`, and what NULL leaves open

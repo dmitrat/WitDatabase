@@ -236,6 +236,29 @@ public sealed class WitSqlEngineReferentialActionsTests : WitSqlEngineTestsBase
         Assert.That(Rows("SELECT Id FROM Tree ORDER BY Id"), Is.EqualTo("1 2 3"));
     }
 
+    [TestCase("SET DEFAULT", "DELETE FROM Tree WHERE Id > 1")]
+    [TestCase("SET DEFAULT", "DELETE FROM Tree WHERE Id IN (2, 4, 5)")]
+    [TestCase("SET NULL", "DELETE FROM Tree WHERE Id > 1")]
+    public void ARowThatGoesAsWellIsNotRewrittenTest(string action, string sql)
+    {
+        m_engine.Execute($"CREATE TABLE Tree (Id INT PRIMARY KEY, Up INT NOT NULL DEFAULT 2 REFERENCES Tree(Id) ON DELETE {action})");
+        m_engine.Execute("INSERT INTO Tree VALUES (2, 2), (4, 2), (5, 4), (1, 1)");
+
+        m_engine.Execute(sql);
+
+        Assert.That(Rows("SELECT Id, Up FROM Tree"), Is.EqualTo("1,1"));
+    }
+
+    [Test]
+    public void ARowThatStaysIsNotGivenADefaultThatGoesTest()
+    {
+        m_engine.Execute("CREATE TABLE Tree (Id INT PRIMARY KEY, Up INT DEFAULT 2 REFERENCES Tree(Id) ON DELETE SET DEFAULT)");
+        m_engine.Execute("INSERT INTO Tree VALUES (2, 2), (4, 2), (5, 4)");
+
+        Assert.Throws<InvalidOperationException>(() => m_engine.Execute("DELETE FROM Tree WHERE Id < 5"));
+        Assert.That(Rows("SELECT Id, Up FROM Tree ORDER BY Id"), Is.EqualTo("2,2 4,2 5,4"));
+    }
+
     #endregion
 
     #region Two Keys Tests
