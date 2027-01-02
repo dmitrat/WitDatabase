@@ -121,6 +121,12 @@ action:
 column declared `NULL` cannot be part of it. A table created by 15.1.0 or before takes `NULL` in its key until
 `ALTER TABLE ... ALTER COLUMN ... SET NOT NULL` is carried out on it.
 
+**What a foreign key does to other rows** is done by the rules of their table: its triggers fire, its `CHECK` and
+`NOT NULL` conditions hold, and a changed key goes on to the rows that refer to those in their turn. `SET DEFAULT`
+needs a default that is there. A trigger that would keep a row the cascade has to take or to change makes the statement
+fail. A key with `NULL` in one of its columns refers to nothing, and a row may refer to itself. Rows are checked one
+after another: an `INSERT` of several rows names a parent before its children.
+
 **A `BIGINT` key of one column, and one with `AUTOINCREMENT`, makes its own values.** An `INSERT` that leaves it out
 or gives `NULL` for it gets the next number.
 
@@ -1887,6 +1893,10 @@ WHERE Id = 1 AND Version = @OldVersion;
 INSERT OR REPLACE INTO table_name (columns)
 VALUES (values);
 ```
+
+The new row takes the place of every row it conflicts with, by the primary key or by a `UNIQUE` column. Where it
+carries the same key on, the rows that refer to it stay as they are, which is not so in SQLite; where a key goes, the
+foreign keys do what they do in a `DELETE`.
 
 ### 16.2 INSERT ON CONFLICT
 

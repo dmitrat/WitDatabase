@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### What a foreign key does to other rows follows the rules
+
+- **A cascading delete fires the `DELETE` triggers of the rows it takes**, on every level. It fired none, so an audit
+  trigger missed them. A trigger that keeps such a row, or an `INSTEAD OF DELETE` on its table, makes the statement fail,
+  as a cascading update has done since 11.0.
+- **`ON UPDATE CASCADE` goes on to the children of the children.** They stayed behind and referred to a key that was gone.
+- **`SET DEFAULT` takes a default that is there.** It wrote a key that no row has, or the one that was being deleted.
+- **A cascade keeps the `CHECK` conditions of the child**, and brings its stored computed columns and its `ROWVERSION`
+  along.
+- **`INSERT OR REPLACE` takes the place of every row it conflicts with**, of one by the key and of another by a `UNIQUE`
+  column; it failed on the second. Rows that refer to a key the new row does not carry on are treated as in a `DELETE`:
+  they were left without their parent. A row that is replaced under the same key keeps its children.
+- **Foreign keys to a `UNIQUE` column of a table without a primary key** cascade. They did nothing.
+- **A row may refer to itself**, and follows its own key when that changes. `INSERT INTO Tree VALUES (1, 1)` was refused.
+- **`DELETE FROM Tree` empties a table that refers to itself.** With `NO ACTION` the first row that had a child refused it,
+  although the child was to go as well.
+- **A foreign key of several columns with `NULL` in one of them refers to nothing**, as the standard has it. It was refused.
+
 ### Aggregates with `DISTINCT`, and what NULL leaves open
 
 - **`SUM(DISTINCT x)`, `AVG(DISTINCT x)` and `GROUP_CONCAT(DISTINCT x)` take each value once.** `DISTINCT` was passed over

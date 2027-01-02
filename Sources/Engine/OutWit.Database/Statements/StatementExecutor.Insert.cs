@@ -218,8 +218,16 @@ public sealed partial class StatementExecutor
         // Handle INSERT OR REPLACE
         if (insert.ConflictResolution == ConflictResolutionType.Replace)
         {
-            // Delete existing row and proceed with insert
-            m_context.Database.DeleteRow(table.Name, existingRowId.Value);
+            // The new row takes the place of every row it conflicts with: of one by the key, and of
+            // another by a UNIQUE column. In 15.1.0 and before only the first went.
+            while (existingRowId != null)
+            {
+                HandleReferentialDelete(table.Name, existingRowId.Value, existingRow!.Value, replacement: row);
+                m_context.Database.DeleteRow(table.Name, existingRowId.Value);
+
+                (existingRowId, existingRow) = FindConflictingRow(table, row, conflictColumns: null);
+            }
+
             return ConflictResult.NoConflict;
         }
 
@@ -472,7 +480,7 @@ public sealed partial class StatementExecutor
         ValidateConstraints(table, updatedRow, table.Name, rowId);
 
         // Perform update
-        HandleReferentialUpdate(table.Name, existingRow, updatedRow);
+        updatedRow = HandleReferentialUpdate(table.Name, rowId, existingRow, updatedRow);
         m_context.Database.UpdateRow(table.Name, rowId, updatedRow);
 
         WitSqlRow? afterRow = updatedRow;

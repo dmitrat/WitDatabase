@@ -336,7 +336,7 @@ public sealed partial class StatementExecutor
         ValidateConstraints(targetTable, updatedRow, targetTable.Name, rowId);
 
         // Perform update
-        HandleReferentialUpdate(targetTable.Name, targetRow, updatedRow);
+        updatedRow = HandleReferentialUpdate(targetTable.Name, rowId, targetRow, updatedRow);
         m_context.Database.UpdateRow(targetTable.Name, rowId, updatedRow);
 
         WitSqlRow? afterRow = updatedRow;
@@ -371,7 +371,7 @@ public sealed partial class StatementExecutor
         if (FireInsteadOfTrigger(targetTable.Name, TriggerEvent.Delete, targetRow, ref noRow, null))
             return;
 
-        HandleCascadingActions(targetTable.Name, targetRow, isDelete: true);
+        HandleReferentialDelete(targetTable.Name, rowId, targetRow);
         m_context.Database.DeleteRow(targetTable.Name, rowId);
 
         FireTriggers(targetTable.Name, TriggerEvent.Delete, TriggerTime.After, targetRow, ref noRow, null);

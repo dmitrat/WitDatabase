@@ -209,8 +209,8 @@ public sealed partial class StatementExecutor
         ValidateConstraintsFastPath(table, newRow, update.TableName, rowId, modifiedColumns);
 
         // Perform the update
-        HandleReferentialUpdate(update.TableName, existingRow.Value, newRow);
-            m_context.Database.UpdateRow(update.TableName, rowId, newRow);
+        newRow = HandleReferentialUpdate(update.TableName, rowId, existingRow.Value, newRow);
+        m_context.Database.UpdateRow(update.TableName, rowId, newRow);
 
         // Handle RETURNING clause
         if (update.ReturningClause != null)
@@ -384,7 +384,7 @@ public sealed partial class StatementExecutor
             ValidateConstraintsFastPath(table, newRow, update.TableName, rowId, modifiedColumns);
 
             // Perform the update
-            HandleReferentialUpdate(update.TableName, existingRow.Value, newRow);
+            newRow = HandleReferentialUpdate(update.TableName, rowId, existingRow.Value, newRow);
             m_context.Database.UpdateRow(update.TableName, rowId, newRow);
             rowsAffected++;
 
@@ -625,7 +625,7 @@ public sealed partial class StatementExecutor
             ValidateForeignKeyConstraintsFastPath(table, newRow, update.TableName, modifiedColumns);
 
             // Perform the update
-            HandleReferentialUpdate(update.TableName, existingRow.Value, newRow);
+            newRow = HandleReferentialUpdate(update.TableName, rowId, existingRow.Value, newRow);
             m_context.Database.UpdateRow(update.TableName, rowId, newRow);
             rowsAffected++;
 
@@ -1115,7 +1115,7 @@ public sealed partial class StatementExecutor
 
             newRow = CoerceDeclaredScale(table, newRow);
             ValidateConstraints(table, newRow, update.TableName, rowId);
-            HandleReferentialUpdate(update.TableName, oldRow, newRow);
+            newRow = HandleReferentialUpdate(update.TableName, rowId, oldRow, newRow);
             m_context.Database.UpdateRow(update.TableName, rowId, newRow);
             rowsAffected++;
 
