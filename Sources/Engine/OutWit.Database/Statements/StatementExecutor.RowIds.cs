@@ -1,3 +1,4 @@
+using OutWit.Database.Definitions;
 using OutWit.Database.Expressions;
 using OutWit.Database.Parser.Expressions;
 using OutWit.Database.Sql;
@@ -67,6 +68,48 @@ public sealed partial class StatementExecutor
         }
 
         return true;
+    }
+
+    #endregion
+
+    #region Moving Rows
+
+    private static bool AssignsKey(DefinitionTable table, IReadOnlySet<string> assignedColumns)
+    {
+        return table.Columns.Any(column =>
+            (column.IsPrimaryKey || column.IsAutoIncrement) && assignedColumns.Contains(column.Name));
+    }
+
+    /// <summary>
+    /// The rows of an update that changes their keys, each of them once and in an order in which a row
+    /// finds its new place free.
+    /// </summary>
+    /// <remarks>
+    /// <c>SET Id = Id + 1</c> has to begin with the last row, and <c>Id - 1</c> with the first: the rows are
+    /// written one after another, and every one is asked whether its key is taken. Two rows that exchange
+    /// their keys are still refused.
+    /// </remarks>
+    private static List<(long RowId, WitSqlRow OldRow, WitSqlRow NewRow, WitSqlRow JoinedRow)> InOrderOfTheirMove(
+        DefinitionTable table,
+        List<(long RowId, WitSqlRow OldRow, WitSqlRow NewRow, WitSqlRow JoinedRow)> rows)
+    {
+        // A join may name a row several times, and after the first it is not where it was.
+        var once = rows.GroupBy(row => row.RowId).Select(group => group.Last()).ToList();
+
+        var keyColumns = table.Columns.Where(column => column.IsPrimaryKey).Select(column => column.Name).ToList();
+        if (keyColumns.Count != 1)
+            return once;
+
+        var key = keyColumns[0];
+
+        return
+        [
+            .. once.Where(MovesUp).OrderByDescending(row => row.OldRow[key]),
+            .. once.Where(row => !MovesUp(row)).OrderBy(row => row.OldRow[key])
+        ];
+
+        bool MovesUp((long RowId, WitSqlRow OldRow, WitSqlRow NewRow, WitSqlRow JoinedRow) row) =>
+            row.NewRow[key].CompareTo(row.OldRow[key]) > 0;
     }
 
     #endregion

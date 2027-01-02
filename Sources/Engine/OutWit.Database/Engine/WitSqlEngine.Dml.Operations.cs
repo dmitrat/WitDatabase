@@ -188,6 +188,9 @@ public sealed partial class WitSqlEngine
         if (oldValue != null)
         {
             oldRow = table.DeserializeRow(oldValue);
+
+            if (TryMoveRow(tableName, table, rowId, oldRow.Value, newRow))
+                return;
         }
 
         // Update the row data
@@ -217,6 +220,96 @@ public sealed partial class WitSqlEngine
         SettleIndexChanges();
 
         // Note: UPDATE does not change row count
+    }
+
+    /// <summary>
+    /// Writes a row under another number, when an update has given its key another value.
+    /// </summary>
+    /// <remarks>
+    /// The value of an AUTOINCREMENT key IS the number a row is stored under, and a condition on the key
+    /// goes straight to that place. In 15.1.0 and before the column was written and the row stayed where
+    /// it was: <c>WHERE Id = 100</c> found nothing and <c>WHERE Id = 1</c> gave the row whose
+    /// <c>Id</c> is 100. A row such a version has left behind moves to its place with the next update.
+    /// </remarks>
+    /// <param name="tableName">The table name, as it is stored.</param>
+    /// <param name="table">The table.</param>
+    /// <param name="rowId">The number the row is stored under.</param>
+    /// <param name="oldRow">The row as it is stored.</param>
+    /// <param name="newRow">The row as it is to be.</param>
+    /// <returns>True when the row was written here; false when it keeps its place.</returns>
+    /// <exception cref="InvalidOperationException">Thrown when the key becomes NULL or is taken.</exception>
+    private bool TryMoveRow(string tableName, DefinitionTable table, long rowId, WitSqlRow oldRow, WitSqlRow newRow)
+    {
+        var keyColumn = table.Columns.FirstOrDefault(column => column.IsAutoIncrement);
+
+        if (keyColumn == null || !newRow.TryGetValue(keyColumn.Name, out var newKey))
+            return false;
+
+        var keyIsSet = !oldRow.TryGetValue(keyColumn.Name, out var oldKey) || !oldKey.Equals(newKey);
+
+        if (newKey.IsNull)
+        {
+            if (!keyIsSet || oldKey.IsNull)
+                return false;
+
+            throw new InvalidOperationException(
+                $"NOT NULL constraint failed: {tableName}.{keyColumn.Name} is the number of its row");
+        }
+
+        var newRowId = newKey.AsInt64();
+        if (newRowId == rowId)
+            return false;
+
+        var target = SchemaCatalog.CreateRowKey(tableName, newRowId);
+
+        if (GetFromStore(target) != null)
+        {
+            if (!keyIsSet)
+                return false;
+
+            throw new InvalidOperationException(
+                $"UNIQUE constraint failed: {tableName}.{keyColumn.Name} (duplicate value: {newRowId})");
+        }
+
+        MoveRow(tableName, table, rowId, oldRow, newRowId, newRow);
+        return true;
+    }
+
+    private void MoveRow(
+        string tableName,
+        DefinitionTable table,
+        long rowId,
+        WitSqlRow oldRow,
+        long newRowId,
+        WitSqlRow newRow)
+    {
+        var source = SchemaCatalog.CreateRowKey(tableName, rowId);
+        var target = SchemaCatalog.CreateRowKey(tableName, newRowId);
+        var oldValue = GetFromStore(source)!;
+
+        DeleteFromStore(source);
+        PutToStore(target, table.SerializeRow(newRow));
+
+        // Every entry names the row by its number, so all of them change and not only those over a
+        // changed column.
+        var indexPosition = m_indexChanges.Count;
+        try
+        {
+            UpdateIndexesOnDelete(tableName, table, rowId, oldRow);
+            UpdateIndexesOnInsert(tableName, table, newRowId, newRow);
+        }
+        catch
+        {
+            DeleteFromStore(target);
+            PutToStore(source, oldValue);
+            UndoIndexChanges(indexPosition);
+            throw;
+        }
+
+        SettleIndexChanges();
+
+        // The next generated key must not land on it.
+        m_schema.EnsureRowIdAtLeast(tableName, newRowId, m_currentTransaction);
     }
 
     #endregion

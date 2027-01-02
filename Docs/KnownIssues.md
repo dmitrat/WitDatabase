@@ -1758,16 +1758,6 @@ affected, and neither is text without such characters.
 
 ---
 
-## 32. A `BIGINT` primary key that is changed leaves the row under its old number
-
-> **OPEN.** Recorded by a test 2026-07-27 (`RowStaysReachableAfterItsAutoincrementKeyIsUpdatedTest`).
-
-A row of a table with a `BIGINT PRIMARY KEY` is stored under that number, and `UPDATE T SET Id = 100 WHERE Id = 1`
-changes the column and not the place. `WHERE Id = 100` finds nothing then, and `WHERE Id = 1` gives a row whose
-`Id` is 100. Delete the row and insert it with the new key instead.
-
----
-
 ## Verifying a fix
 
 WitAnalytics is a ready-made regression harness: its stats test fixture runs the

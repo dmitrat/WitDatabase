@@ -271,6 +271,10 @@ public sealed partial class StatementExecutor
 
         var assignedColumns = AssignedColumns(update);
 
+        // Rows that move to other keys have to be known before the first of them does.
+        if (AssignsKey(table, assignedColumns))
+            return false;
+
         // Check for BEFORE or INSTEAD OF triggers (they might modify behavior). A trigger this
         // statement's columns do not reach will not fire, so it is no reason to leave the fast path.
         var beforeTriggers = m_context.Database.GetTriggersForTable(
@@ -462,6 +466,11 @@ public sealed partial class StatementExecutor
         var insteadOfTriggers = m_context.Database.GetTriggersForTable(
             update.TableName, TriggerEvent.Update, TriggerTime.InsteadOf);
         if (insteadOfTriggers.Any(trigger => trigger.WatchesAnyOf(setColumnNames)))
+            return false;
+
+        // The same for the primary key, which is unique without being marked so: in 15.1.0 and before
+        // SET Id = 7 gave two rows that key.
+        if (AssignsKey(table, setColumnNames))
             return false;
 
         // Check if any UNIQUE constraint involves SET columns
@@ -1090,6 +1099,9 @@ public sealed partial class StatementExecutor
         }
 
         var assignedColumns = AssignedColumns(update);
+
+        if (AssignsKey(table, assignedColumns))
+            rowsToUpdate = InOrderOfTheirMove(table, rowsToUpdate);
 
         foreach (var (rowId, oldRow, originalNewRow, joinedRow) in rowsToUpdate)
         {

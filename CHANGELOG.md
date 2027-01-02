@@ -16,6 +16,9 @@ its copy without one. Wrong answers, all of them without an error.
 - **A condition on a key names a row or it does not.** `DELETE FROM T WHERE Id = 5.5` deleted row 5 and
   `WHERE Id = 'abc'` deleted row 0; `UPDATE` and `SELECT` did the same, and so did `IN`. `Id IN (1, 1)` gave
   the row twice and changed it twice.
+- **A row whose `BIGINT` key is changed is found by the new key.** After `UPDATE T SET Id = 100 WHERE Id = 1` nothing was
+  found by 100, and 1 gave the row whose `Id` is 100. `UPDATE T SET Id = 7` over several rows gave all of them that
+  key and no error; it is refused, and so is `NULL`. `Id = Id + 1` over a whole table works for every type of key.
 - **`UPDATE` and `DELETE` with a condition on every column of an index over several columns** failed with
   "Object reference not set to an instance of an object".
 
@@ -71,7 +74,8 @@ they were. `$[0][1]`, `$."a.b"` and `$["a.b"]` are paths for every JSON function
 **Before you update:**
 
 - **An index over a `DECIMAL`, `GUID`, `DOUBLE` or `FLOAT` column, or over an expression, is written anew once, when the
-  database is opened.** It takes as long as `CREATE INDEX` for each of them. Other indexes are not touched.
+  database is opened**, by a read-only connection too. It takes as long as `CREATE INDEX` for each of them. Other
+  indexes are not touched.
 - **A database whose indexes this version has written cannot be opened by 15.1.0 and before.** Keep a copy if you
   may have to go back.
 - **A unique index in which an earlier version let two equal numbers in opens with both of them**, and refuses a
