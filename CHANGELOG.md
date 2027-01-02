@@ -1,6 +1,6 @@
 ﻿# Changelog
 
-## Unreleased
+## 16.1.0
 
 ### A file goes one way only when it has to
 
@@ -8,7 +8,8 @@
   the keys in the list of indexes, and wrote the mark with every `CREATE TABLE`, `ALTER TABLE` and `CREATE INDEX`, so that
   one new table was enough for 15.1.0 and before to refuse the file. The mark is written only when an index has keys of the
   new form now: one over a `DECIMAL`, `GUID`, `DOUBLE` or `FLOAT` column or over an expression. Every other database can be
-  used by both versions in turn.
+  used by both versions in turn. One that 16.0.0 has shut off opens in 15.1.0 again after the next change of its schema by
+  this version.
 - **`Rewrite Old Indexes=false`** in the connection string refuses a database whose indexes would have to be written anew,
   with a `WitOldIndexesException` that names them, and leaves it as it is. It is for a tool that opens the database of
   another program. Without it everything is as in 16.0.0. `WitSqlEngine` takes the same as `rewriteOldIndexes`.
@@ -50,7 +51,7 @@ any SQL you wrote yourself.** What each of them did, and what stands there now, 
 **The file goes one way.** When this version opens a database it writes the indexes over `DECIMAL`, `GUID`, `DOUBLE` and
 `FLOAT` columns and over expressions anew, once. A database that holds such an index, or one with any index whose schema
 was changed by this version, **cannot be opened by 15.1.0 and before, nor by WitDatabase Studio 3.1.2 and before**. Keep a
-copy if you may have to go back.
+copy if you may have to go back. Since 16.1.0 this holds only for a database with such an index.
 
 ### Before you update
 
