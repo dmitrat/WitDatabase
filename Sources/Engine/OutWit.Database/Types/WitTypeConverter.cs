@@ -734,6 +734,10 @@ public static class WitTypeConverter
     /// Format:
     /// - NULL values: 0x00 (sorts first)
     /// - Non-null values: 0x01 + type-specific encoding
+    /// 
+    /// A change to what is written here for any type makes every index over that type in every existing
+    /// file wrong. Raise <see cref="Definitions.DefinitionIndex.CURRENT_KEY_FORMAT"/> with it, and name
+    /// the type in <see cref="Engine.WitSqlEngine"/>'s rebuild.
     /// </remarks>
     public static void SerializeValueForIndex(BinaryWriter writer, WitSqlValue value, WitDataType columnType)
     {
@@ -777,8 +781,9 @@ public static class WitTypeConverter
                 break;
 
             case WitDataType.Decimal:
-                // Decimal is complex - use string representation for now
-                SerializeStringForIndex(writer, value.AsDecimal().ToString(CultureInfo.InvariantCulture));
+                Span<byte> decimalKey = stackalloc byte[IndexKeyDecimal.LENGTH];
+                IndexKeyDecimal.Write(value.AsDecimal(), decimalKey);
+                writer.Write(decimalKey);
                 break;
 
             case WitDataType.StringFixed:
@@ -791,8 +796,9 @@ public static class WitTypeConverter
                 break;
 
             case WitDataType.Guid:
-                // GUID as raw bytes (not sort-friendly but works for equality)
-                writer.Write(value.AsGuid().ToByteArray());
+                // Big-endian, which is the order Guid.CompareTo and the text of a GUID have. The bytes
+                // .NET gives by default have the first three groups turned round.
+                writer.Write(value.AsGuid().ToByteArray(bigEndian: true));
                 break;
 
             case WitDataType.DateTime:
@@ -854,11 +860,13 @@ public static class WitTypeConverter
     /// This encoding flips bits to ensure correct byte ordering:
     /// - Positive numbers (including +0): flip sign bit only
     /// - Negative numbers: flip all bits
+    /// Zero has one key: -0 equals 0 in every comparison, and with two keys an index on a column that
+    /// held both found half of them.
     /// This ensures: -? &lt; -1 &lt; -0 &lt; +0 &lt; 1 &lt; +?
     /// </remarks>
     private static void SerializeFloatForIndex(BinaryWriter writer, double value)
     {
-        var bits = BitConverter.DoubleToInt64Bits(value);
+        var bits = BitConverter.DoubleToInt64Bits(value == 0.0 ? 0.0 : value);
         
         // Check if negative (sign bit is set)
         if (bits < 0)

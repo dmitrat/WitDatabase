@@ -479,6 +479,8 @@ public sealed partial class WitSqlEngine
             rowsToUpdate.Add((rowId, newValues));
         }
 
+        RefuseEqualKeysInNewType(oldTable, columnIndex, newType, rowsToUpdate);
+
         // Now update schema
         m_schema.AlterColumnType(tableName, columnName, newType);
 
@@ -490,6 +492,10 @@ public sealed partial class WitSqlEngine
             var newData = newTable.SerializeValuesArray(values);
             PutToStore(newKey, newData);
         }
+
+        // The keys are made of the values and of the column's type, and both have changed.
+        RebuildIndexesOver(tableName, oldTable.Columns[columnIndex].Name);
+        InvalidatePlanCacheForTable(tableName);
     }
 
     #endregion
@@ -666,23 +672,6 @@ public sealed partial class WitSqlEngine
             var existingIndexDef = GetIndex(indexName);
             if (existingIndexDef != null)
                 return; // Index already exists in schema
-            
-            // Check if physical index already exists (e.g., restored from disk after engine restart)
-            var existingPhysicalIndex = m_database.GetIndex(indexName);
-            if (existingPhysicalIndex != null)
-            {
-                // Physical index exists but schema doesn't know about it
-                // Just add schema metadata without rebuilding
-                var index = new DefinitionIndex
-                {
-                    Name = indexName,
-                    TableName = tableName,
-                    Columns = constraint.Columns.ToList(),
-                    IsUnique = true
-                };
-                m_schema.CreateIndex(index);
-                return;
-            }
             
             // Create new index (both schema and physical)
             var newIndex = new DefinitionIndex

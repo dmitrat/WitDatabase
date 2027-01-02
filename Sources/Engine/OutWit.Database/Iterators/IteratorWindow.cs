@@ -2,6 +2,7 @@ using OutWit.Database.Constants;
 using OutWit.Database.Context;
 using OutWit.Database.Expressions;
 using OutWit.Database.Interfaces;
+using OutWit.Database.Model;
 using OutWit.Database.Parser.Expressions;
 using OutWit.Database.Parser.Schema.Clauses;
 using OutWit.Database.Parser.Schema.Specs;
@@ -175,8 +176,7 @@ public sealed partial class IteratorWindow : IteratorBase
             var sortedPartition = SortPartition(partition, windowSpec.OrderBy);
 
             // Evaluate window function for each row in the partition
-            EvaluateWindowFunction(
-                selectIndex, funcName, func, sortedPartition, EffectiveFrame(windowSpec));
+            EvaluateWindowFunction(selectIndex, funcName, func, sortedPartition, windowSpec);
         }
     }
 
@@ -203,11 +203,11 @@ public sealed partial class IteratorWindow : IteratorBase
         };
     }
 
-    private Dictionary<string, List<int>> GroupByPartition(
+    private Dictionary<RowKey, List<int>> GroupByPartition(
         List<(WitSqlRow Row, int OriginalIndex)> allRows,
         IReadOnlyList<WitSqlExpression>? partitionBy)
     {
-        var partitions = new Dictionary<string, List<int>>();
+        var partitions = new Dictionary<RowKey, List<int>>();
 
         for (int i = 0; i < allRows.Count; i++)
         {
@@ -225,19 +225,13 @@ public sealed partial class IteratorWindow : IteratorBase
         return partitions;
     }
 
-    private string ComputePartitionKey(WitSqlRow row, IReadOnlyList<WitSqlExpression>? partitionBy)
+    /// <summary>
+    /// The values a row is partitioned by, as values: in text NULL and the empty string are one, and
+    /// 1.5 and 1.50 are two.
+    /// </summary>
+    private RowKey ComputePartitionKey(WitSqlRow row, IReadOnlyList<WitSqlExpression>? partitionBy)
     {
-        if (partitionBy == null || partitionBy.Count == 0)
-            return string.Empty;
-
-        var parts = new string[partitionBy.Count];
-        for (int i = 0; i < partitionBy.Count; i++)
-        {
-            var value = m_evaluator.Evaluate(partitionBy[i], row);
-            parts[i] = value.AsString();
-        }
-
-        return string.Join("\0", parts);
+        return new RowKey(partitionBy?.Select(expression => m_evaluator.Evaluate(expression, row)).ToArray() ?? []);
     }
 
     private List<int> SortPartition(
@@ -259,21 +253,23 @@ public sealed partial class IteratorWindow : IteratorBase
         string funcName,
         WitSqlExpressionFunctionCall func,
         List<int> sortedIndices,
-        SpecFrame? frame)
+        SpecWindow windowSpec)
     {
-        var partitionSize = sortedIndices.Count;
+        var peers = ComputePeers(sortedIndices, windowSpec.OrderBy);
 
         if (SqlFunctions.IsWindowRanking(funcName))
         {
-            EvaluateRankingFunction(selectIndex, funcName, func, sortedIndices, partitionSize);
+            EvaluateRankingFunction(selectIndex, funcName, func, sortedIndices, peers);
         }
         else if (SqlFunctions.IsWindowValue(funcName))
         {
-            EvaluateValueFunction(selectIndex, funcName, func, sortedIndices, frame);
+            EvaluateValueFunction(
+                selectIndex, funcName, func, sortedIndices, ComputeFrames(sortedIndices, windowSpec, peers));
         }
         else if (SqlFunctions.IsAggregate(funcName))
         {
-            EvaluateAggregateWindowFunction(selectIndex, funcName, func, sortedIndices, frame);
+            EvaluateAggregateWindowFunction(
+                selectIndex, funcName, func, sortedIndices, ComputeFrames(sortedIndices, windowSpec, peers));
         }
     }
 

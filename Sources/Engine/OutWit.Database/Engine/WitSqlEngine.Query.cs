@@ -172,7 +172,10 @@ public sealed partial class WitSqlEngine
     /// <param name="tableName">The table name.</param>
     /// <param name="indexName">The index name.</param>
     /// <param name="keyValues">Key values to seek.</param>
-    /// <returns>An iterator for matching rows.</returns>
+    /// <returns>
+    /// An iterator for matching rows - or for every row of the table, when the index cannot answer for
+    /// these values. The caller applies its condition to what it gets in either case.
+    /// </returns>
     /// <exception cref="InvalidOperationException">
     /// Thrown if the table, index, or secondary index is not found.
     /// </exception>
@@ -202,7 +205,12 @@ public sealed partial class WitSqlEngine
 
         // Serialize key values to index key
         var columnTypes = GetIndexColumnTypes(table, indexDef);
-        var keyBytes = WitTypeConverter.SerializeIndexKey(keyValues, columnTypes);
+
+        // A value no key can stand for: the caller's own condition decides, row by row.
+        if (!IndexKeyAlignment.TryAlign(keyValues, columnTypes, out var alignedValues))
+            return CreateTableScan(tableName);
+
+        var keyBytes = WitTypeConverter.SerializeIndexKey(alignedValues, columnTypes);
 
         return new IteratorIndexSeek(
             m_currentTransaction,
@@ -223,7 +231,10 @@ public sealed partial class WitSqlEngine
     /// <param name="startInclusive">Whether start key is inclusive.</param>
     /// <param name="endKey">End key value (or null for unbounded).</param>
     /// <param name="endInclusive">Whether end key is inclusive.</param>
-    /// <returns>An iterator for matching rows.</returns>
+    /// <returns>
+    /// An iterator for matching rows - or for every row of the table, when the index cannot answer for
+    /// these bounds. The caller applies its condition to what it gets in either case.
+    /// </returns>
     /// <exception cref="InvalidOperationException">
     /// Thrown if the table, index, or secondary index is not found.
     /// </exception>
@@ -251,16 +262,19 @@ public sealed partial class WitSqlEngine
         // Create execution context for VIRTUAL computed columns evaluation
         var context = new ContextExecution { Database = this };
 
+        // Rows that are not in the index cannot be found through it.
+        if (!indexDef.HoldsEveryRowWithFirstColumn(table))
+            return CreateTableScan(tableName);
+
         // Get column types for serialization
         var columnTypes = GetIndexColumnTypes(table, indexDef);
 
         // Serialize key values to index keys
-        byte[]? startKeyBytes = startKey != null 
-            ? WitTypeConverter.SerializeIndexKey([startKey.Value], columnTypes) 
-            : null;
-        byte[]? endKeyBytes = endKey != null 
-            ? WitTypeConverter.SerializeIndexKey([endKey.Value], columnTypes) 
-            : null;
+        if (!TrySerializeBound(startKey, columnTypes, out var startKeyBytes) ||
+            !TrySerializeBound(endKey, columnTypes, out var endKeyBytes))
+        {
+            return CreateTableScan(tableName);
+        }
 
         return new IteratorIndexRangeScan(
             m_currentTransaction,
@@ -278,6 +292,24 @@ public sealed partial class WitSqlEngine
     #endregion
 
     #region Index Helpers
+
+    /// <summary>
+    /// Writes one end of a range as a key; an open end has none.
+    /// </summary>
+    /// <returns>False when no key of the index can stand for the value.</returns>
+    private static bool TrySerializeBound(WitSqlValue? bound, WitDataType[] columnTypes, out byte[]? key)
+    {
+        key = null;
+
+        if (bound == null)
+            return true;
+
+        if (!IndexKeyAlignment.TryAlign(bound.Value, columnTypes[0], out var aligned))
+            return false;
+
+        key = WitTypeConverter.SerializeIndexKey([aligned], columnTypes);
+        return true;
+    }
 
     /// <summary>
     /// Gets the column types for an index's columns.

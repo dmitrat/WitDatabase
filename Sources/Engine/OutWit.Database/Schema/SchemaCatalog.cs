@@ -56,6 +56,7 @@ public sealed partial class SchemaCatalog : IDisposable
     private readonly Dictionary<string, long> m_tableRowIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, long> m_tableRowCounts = new(StringComparer.OrdinalIgnoreCase);
     private ulong m_globalRowVersion;
+    private long m_schemaWrites;
     private bool m_disposed;
 
     #endregion
@@ -91,11 +92,10 @@ public sealed partial class SchemaCatalog : IDisposable
     /// <c>System.Transactions.Transaction.Current</c>, and for the same reason.
     /// </para>
     /// <para>
-    /// The limit, stated rather than discovered later: a caller that opens its transaction on one
-    /// execution flow and runs DDL on an unrelated one is not covered - the value does not flow
-    /// there, and such a caller falls back to the direct store write, which is what every caller did
-    /// before. An <c>ITransaction</c> is not thread-safe and neither is a <c>DbConnection</c>, so
-    /// that caller is already outside the contract.
+    /// The value set inside an <c>async</c> method is gone when the method returns, so a transaction
+    /// begun by <c>await</c> was not here for the statements after it: their DDL went past the
+    /// transaction and stayed after a rollback. A session therefore names its transaction again before
+    /// every statement - see <c>WitSqlEngine.JoinTransaction</c>.
     /// </para>
     /// </remarks>
     public ITransaction? AmbientTransaction
@@ -103,6 +103,15 @@ public sealed partial class SchemaCatalog : IDisposable
         get => m_ambientTransaction.Value;
         set => m_ambientTransaction.Value = value;
     }
+
+    /// <summary>
+    /// How many times a schema record has been written or deleted since the catalogue was made.
+    /// </summary>
+    /// <remarks>
+    /// Asked by a session that returns to a savepoint: if the number has not moved, the dictionaries
+    /// cannot hold anything the transaction has just given up.
+    /// </remarks>
+    internal long SchemaWrites => Interlocked.Read(ref m_schemaWrites);
 
     /// <summary>
     /// Writes a schema record through the caller's open transaction when there is one.
@@ -131,6 +140,8 @@ public sealed partial class SchemaCatalog : IDisposable
     /// </remarks>
     private void PutSchemaRecord(ReadOnlySpan<byte> key, ReadOnlySpan<byte> value)
     {
+        Interlocked.Increment(ref m_schemaWrites);
+
         var transaction = m_ambientTransaction.Value;
 
         // The ambient transaction when the caller did not name one: a DML path passes the engine's
@@ -190,6 +201,8 @@ public sealed partial class SchemaCatalog : IDisposable
     /// </summary>
     private void DeleteSchemaRecord(ReadOnlySpan<byte> key)
     {
+        Interlocked.Increment(ref m_schemaWrites);
+
         var transaction = m_ambientTransaction.Value;
 
         if (transaction != null)

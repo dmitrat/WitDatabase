@@ -19,6 +19,16 @@ namespace OutWit.Database.Iterators;
 /// </summary>
 internal sealed class IteratorIndexRangeScan : IteratorBase
 {
+    #region Constants
+
+    /// <summary>
+    /// What stands before every value in a key that is not NULL; see
+    /// <see cref="WitTypeConverter.SerializeValueForIndex"/>.
+    /// </summary>
+    private const byte VALUE_MARKER = 0x01;
+
+    #endregion
+
     #region Fields
 
     private readonly ITransaction? m_transaction;
@@ -51,9 +61,9 @@ internal sealed class IteratorIndexRangeScan : IteratorBase
     /// <param name="index">The secondary index to scan.</param>
     /// <param name="table">The table definition.</param>
     /// <param name="indexDefinition">The index definition.</param>
-    /// <param name="startKey">The start key (null for unbounded start).</param>
+    /// <param name="startKey">The start key, which is the first column alone (null for unbounded start).</param>
     /// <param name="startInclusive">Whether start key is inclusive.</param>
-    /// <param name="endKey">The end key (null for unbounded end).</param>
+    /// <param name="endKey">The end key, which is the first column alone (null for unbounded end).</param>
     /// <param name="endInclusive">Whether end key is inclusive.</param>
     /// <param name="context">The execution context (optional, for evaluating VIRTUAL computed columns).</param>
     public IteratorIndexRangeScan(
@@ -182,17 +192,46 @@ internal sealed class IteratorIndexRangeScan : IteratorBase
     }
 
     /// <summary>
-    /// Compares two index keys.
+    /// Compares the first column of an index key with a bound.
     /// </summary>
-    private static int CompareKeys(byte[] a, byte[] b)
+    /// <remarks>
+    /// <para>
+    /// A bound is the first column alone, and a key of an index over several columns goes on after it.
+    /// Compared as a whole such a key is always the larger one, so <c>Placed &lt;= x</c> lost the orders
+    /// of x itself.
+    /// </para>
+    /// <para>
+    /// What follows the first column is the marker every column begins with. Anything above it is more
+    /// of the same text, which makes that text the larger one: <c>ab</c> beside the bound <c>a</c>.
+    /// </para>
+    /// </remarks>
+    private int CompareToBound(byte[] indexKey, byte[] bound)
     {
-        var minLen = Math.Min(a.Length, b.Length);
-        for (int i = 0; i < minLen; i++)
-        {
-            if (a[i] != b[i])
-                return a[i].CompareTo(b[i]);
-        }
-        return a.Length.CompareTo(b.Length);
+        var common = indexKey.AsSpan().CommonPrefixLength(bound);
+
+        if (common < bound.Length)
+            return common == indexKey.Length ? -1 : indexKey[common].CompareTo(bound[common]);
+
+        if (common == indexKey.Length)
+            return 0;
+
+        return m_indexDefinition.Columns.Count > 1 && indexKey[common] <= VALUE_MARKER ? 0 : 1;
+    }
+
+    /// <summary>
+    /// The least key that is above every key beginning with <paramref name="bound"/>, or null when there
+    /// is none.
+    /// </summary>
+    private static byte[]? After(byte[] bound)
+    {
+        var last = bound.AsSpan().LastIndexOfAnyExcept(byte.MaxValue);
+
+        if (last < 0)
+            return null;
+
+        var after = bound[..(last + 1)];
+        after[last]++;
+        return after;
     }
 
     /// <summary>
@@ -235,9 +274,10 @@ internal sealed class IteratorIndexRangeScan : IteratorBase
     {
         base.Open();
 
-        // FindRange returns entries in range [startKey, endKey)
-        // We need to handle inclusivity by adjusting keys or filtering
-        var range = m_index.FindRange(m_startKey, m_endKey);
+        // FindRange leaves its end out, and a unique index keeps to that: asked for the bound itself it
+        // stops before the row that has it, so `Code <= 50` lost the 50. It is asked for what comes
+        // after, and MoveNext decides at the bound.
+        var range = m_index.FindRange(m_startKey, m_endKey == null ? null : After(m_endKey));
         m_rangeEnumerator = range.GetEnumerator();
     }
 
@@ -251,17 +291,15 @@ internal sealed class IteratorIndexRangeScan : IteratorBase
             // Check start inclusivity
             if (m_startKey != null && !m_startInclusive)
             {
-                var cmp = CompareKeys(indexKey, m_startKey);
+                var cmp = CompareToBound(indexKey, m_startKey);
                 if (cmp == 0)
                     continue; // Skip if equal and not inclusive
             }
 
             // Check end inclusivity
-            // FindRange already uses exclusive end, so we need to include end if m_endInclusive
-            // But ISecondaryIndex.FindRange may vary - let's be defensive
             if (m_endKey != null)
             {
-                var cmp = CompareKeys(indexKey, m_endKey);
+                var cmp = CompareToBound(indexKey, m_endKey);
                 if (cmp > 0 || (!m_endInclusive && cmp == 0))
                     break; // Past end
             }

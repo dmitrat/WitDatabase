@@ -751,7 +751,9 @@ public sealed partial class StatementExecutor
                 {
                     try
                     {
-                        using var seekIterator = m_context.Database.CreateIndexSeek(tableName, index.Name, keyValues);
+                        // In the order of the index, which may be another than that of the constraint.
+                        var indexValues = index.Columns.Select(c => row[c]).ToArray();
+                        using var seekIterator = m_context.Database.CreateIndexSeek(tableName, index.Name, indexValues);
                         seekIterator.Open();
                         
                         while (seekIterator.MoveNext())
@@ -760,6 +762,10 @@ public sealed partial class StatementExecutor
                             
                             // Skip the row being updated
                             if (excludeRowId.HasValue && existingRowId == excludeRowId.Value)
+                                continue;
+
+                            // What the seek gives may be every row, when no key can stand for a value.
+                            if (!IsUniqueViolation(row, seekIterator.Current, columns))
                                 continue;
                             
                             // Found duplicate!

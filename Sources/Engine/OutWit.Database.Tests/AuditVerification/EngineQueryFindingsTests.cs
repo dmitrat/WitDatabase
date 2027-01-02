@@ -65,13 +65,6 @@ public sealed class EngineQueryFindingsTests : WitSqlEngineTestsBase
     }
 
     [Test]
-    [Ignore("KNOWN GAP, narrower than the defect it came from. The default frame is now correctly " +
-            "UNBOUNDED PRECEDING .. CURRENT ROW, but it is typed RANGE and " +
-            "CalculateFrameBoundIndex maps CURRENT ROW to the current index whatever the frame " +
-            "type, so peers - rows with equal ORDER BY values - are not grouped as RANGE requires. " +
-            "Under RANGE every peer shares the frame that ends at the LAST peer, so all three rows " +
-            "below should read 450. Affects ties only. engine-query, " +
-            "Iterators/IteratorWindow.Frame.cs")]
     public void WindowRangeFrameGroupsPeersTest()
     {
         // Three rows with the SAME ordering key, so they are peers of one another.
@@ -251,9 +244,6 @@ public sealed class EngineQueryFindingsTests : WitSqlEngineTestsBase
     #region Equals / GetHashCode across numeric types
 
     [Test]
-    [Ignore("CONFIRMED 2026-07-27: Equals returns true for Integer/Decimal, Integer/Real and " +
-            "Real/Decimal while all three hash codes differ, so every hash-based operator " +
-            "disagrees with `=`. engine-query, Values/WitSqlValue.Comparison.cs:68")]
     public void EqualValuesHaveEqualHashCodesTest()
     {
         var pairs = new (WitSqlValue Left, WitSqlValue Right, string Label)[]
@@ -277,8 +267,6 @@ public sealed class EngineQueryFindingsTests : WitSqlEngineTestsBase
     }
 
     [Test]
-    [Ignore("CONFIRMED 2026-07-27: the UNION returns 2 rows although `1 = 1.0` evaluates to true. " +
-            "This is the user-visible half of the Equals/GetHashCode defect above.")]
     public void DistinctAgreesWithEqualityAcrossNumericTypesTest()
     {
         m_engine.Execute("CREATE TABLE One (Id INT PRIMARY KEY)");

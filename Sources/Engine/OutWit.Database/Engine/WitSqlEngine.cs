@@ -141,9 +141,9 @@ public sealed partial class WitSqlEngine : IDatabase, IDisposable, IAsyncDisposa
     /// keeps.
     /// </para>
     /// <para>
-    /// <c>BuildIndexFromExistingData</c> still returns early when the index holds entries, so an
-    /// index that was created empty and then filled by something else is not rebuilt twice. The
-    /// case it does NOT cover is an index that was created empty, partly filled, and left - that is
+    /// An index that holds entries is left as it is, so one that was created empty and then filled by
+    /// something else is not rebuilt twice. The case it does NOT cover is an index that was created
+    /// empty, partly filled, and left - that is
     /// <c>KnownIssues</c> 14's open remainder and needs the index to record what it was built
     /// against.
     /// </para>
@@ -157,17 +157,12 @@ public sealed partial class WitSqlEngine : IDatabase, IDisposable, IAsyncDisposa
         {
             var physicalIndex = m_database.GetIndex(indexDef.Name);
 
-            if (physicalIndex == null)
-            {
-                m_database.CreateIndex(indexDef.Name, indexDef.IsUnique);
-                BuildIndexFromExistingData(indexDef);
-                continue;
-            }
-
             // There is an index object either way; the question is whether anything was behind it.
-            if (!physicalIndex.ContentWasFound)
-                BuildIndexFromExistingData(indexDef);
+            if (physicalIndex == null || (!physicalIndex.ContentWasFound && physicalIndex.Count == 0))
+                BuildIndexAnew(indexDef);
         }
+
+        RewriteOldIndexKeys();
     }
 
     #endregion
@@ -389,6 +384,8 @@ public sealed partial class WitSqlEngine : IDatabase, IDisposable, IAsyncDisposa
     /// </remarks>
     private WitSqlResult ExecuteAtomically(StatementExecutor executor, Parser.Statements.WitSqlStatement statement)
     {
+        JoinTransaction();
+
         // A database built without transactions cannot be given one, and asking would throw. That
         // configuration has traded atomicity away deliberately - `Transactions=false` in the
         // connection string, or WithoutTransactions() - so the statement runs as it always did.
@@ -508,7 +505,7 @@ public sealed partial class WitSqlEngine : IDatabase, IDisposable, IAsyncDisposa
     /// </summary>
     public void Dispose()
     {
-        m_currentTransaction?.Dispose();
+        RollbackOnClose();
 
         if (m_ownsStore)
         {
@@ -538,7 +535,7 @@ public sealed partial class WitSqlEngine : IDatabase, IDisposable, IAsyncDisposa
     /// </remarks>
     public async ValueTask DisposeAsync()
     {
-        m_currentTransaction?.Dispose();
+        RollbackOnClose();
 
         if (!m_ownsStore)
             return;

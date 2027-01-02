@@ -274,6 +274,9 @@ public sealed class WitSqlEngineStatement : IDisposable
 
     private WitSqlResult ExecuteInternal(ContextExecution context, CancellationToken cancellationToken)
     {
+        if (m_database is WitSqlEngine engine)
+            engine.JoinTransaction();
+
         var executor = new StatementExecutor(context);
 
         WitSqlResult? result = null;

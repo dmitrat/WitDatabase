@@ -129,24 +129,25 @@ public sealed partial class WitSqlEngine
         // the store - invisible to COUNT(*), which reads the catalog's counter, but returned by any
         // SELECT after a reopen. A failure part-way through also left entries in the indexes that
         // did accept the row.
+        var indexPosition = m_indexChanges.Count;
         try
         {
             UpdateIndexesOnInsert(tableName, table, rowId, row);
         }
         catch
         {
-            // Remove is keyed by (indexKey, rowId); entries this insert never added are simply not
-            // there, and the conflicting row's entry has a different rowId, so it is untouched.
-            TryRemoveIndexEntries(tableName, table, rowId, row);
             DeleteFromStore(key);
+            UndoIndexChanges(indexPosition);
             throw;
         }
+
+        SettleIndexChanges();
 
         // Update row count
         m_schema.IncrementRowCount(tableName, 1, m_currentTransaction);
         
-        // Track for savepoint rollback
-        TrackRowCountDelta(tableName, +1);
+        // For a return to a savepoint
+        CountRowsSinceSavepoint(tableName, +1);
     }
 
     #endregion
@@ -195,22 +196,25 @@ public sealed partial class WitSqlEngine
 
         // Update indexes (remove old keys, add new keys)
         // Pass modified columns for optimization
+        var indexPosition = m_indexChanges.Count;
         try
         {
             UpdateIndexesOnUpdate(tableName, table, rowId, oldRow, newRow, modifiedColumns);
         }
         catch
         {
-            // A rejected UPDATE must not leave the new values behind. Restoring the stored bytes is
-            // exact; the index side can only be partially reverted here, and full index rollback
-            // needs the per-transaction inverse-op log (see the audit's transactional-index item).
+            // A rejected UPDATE must not leave the new values behind, neither in the row nor in the
+            // indexes that had accepted them before one refused.
             if (oldValue != null)
                 PutToStore(key, oldValue);
             else
                 DeleteFromStore(key);
 
+            UndoIndexChanges(indexPosition);
             throw;
         }
+
+        SettleIndexChanges();
 
         // Note: UPDATE does not change row count
     }
@@ -250,13 +254,14 @@ public sealed partial class WitSqlEngine
         if (table != null && oldRow != null)
         {
             UpdateIndexesOnDelete(tableName, table, rowId, oldRow.Value);
+            SettleIndexChanges();
         }
         
         // Update row count
         m_schema.DecrementRowCount(tableName, 1, m_currentTransaction);
         
-        // Track for savepoint rollback
-        TrackRowCountDelta(tableName, -1);
+        // For a return to a savepoint
+        CountRowsSinceSavepoint(tableName, -1);
     }
 
     #endregion
@@ -290,6 +295,7 @@ public sealed partial class WitSqlEngine
         {
             var secondaryIndex = m_database.GetIndex(indexDef.Name);
             secondaryIndex?.Clear();
+            NoteIndexReplaced(indexDef.Name);
         }
 
         // Reset auto-increment counter to 0
@@ -298,10 +304,10 @@ public sealed partial class WitSqlEngine
         // Reset row count to 0
         m_schema.ResetRowCount(tableName, 0, m_currentTransaction);
         
-        // Track for savepoint rollback (negative delta = all rows deleted)
+        // For a return to a savepoint
         if (currentCount > 0)
         {
-            TrackRowCountDelta(tableName, -currentCount);
+            CountRowsSinceSavepoint(tableName, -currentCount);
         }
     }
 

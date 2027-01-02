@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using OutWit.Database.Constants;
 using OutWit.Database.Context;
 using OutWit.Database.Core.Interfaces;
@@ -306,11 +307,18 @@ public sealed partial class QueryPlanner
 
         var tableName = simpleTable.TableName;
 
-        // Find an index on this column
-        var indexes = m_context.Database.GetTableIndexes(tableName);
-        var matchingIndex = indexes.FirstOrDefault(idx => 
-            idx.Columns.Count > 0 && 
-            idx.Columns[0].Equals(columnName, StringComparison.OrdinalIgnoreCase));
+        var table = m_context.Database.GetTable(tableName);
+        if (table == null)
+            return false;
+
+        // An index whose first column this is, and which holds every row that has a value there. A
+        // partial one does not, nor does one over several columns where another may be NULL: MIN over an
+        // index of (A, B) answered 4 where the least A was 1 in a row without a B.
+        var matchingIndex = m_context.Database.GetTableIndexes(tableName).FirstOrDefault(idx =>
+            idx.Columns.Count > 0 &&
+            idx.Columns[0].Equals(columnName, StringComparison.OrdinalIgnoreCase) &&
+            idx.ResolveColumnExpression(0) is null &&
+            idx.HoldsEveryRowWithFirstColumn(table));
 
         if (matchingIndex == null)
             return false;
@@ -331,18 +339,15 @@ public sealed partial class QueryPlanner
             return true;
         }
 
-        // Get table definition to find column type
-        var table = m_context.Database.GetTable(tableName);
-        if (table == null)
-            return false;
+        // The value comes from the row and not from the key. A key is made to be sorted, not to be read
+        // back: it has no end of the first column where others follow, it drops the scale of a DECIMAL,
+        // and for TIME, INTERVAL and DATETIMEOFFSET the bytes themselves were the answer.
+        var rowId = BinaryPrimitives.ReadInt64BigEndian(entry.Value.PrimaryKey);
+        var row = m_context.Database.GetRowById(tableName, rowId);
 
-        var column = table.Columns.FirstOrDefault(c => 
-            c.Name.Equals(columnName, StringComparison.OrdinalIgnoreCase));
-        if (column == null)
+        // An entry without its row, or a column that is computed on reading: the table knows.
+        if (row == null || !row.Value.TryGetValue(columnName, out var value) || value.IsNull)
             return false;
-
-        // Deserialize the value from the index key
-        var value = DeserializeIndexKey(entry.Value.IndexKey, column.Type);
 
         // Create a constant iterator returning the value
         iterator = new IteratorConstant(value, alias ?? (isMin ? "MIN" : "MAX"));
@@ -393,128 +398,6 @@ public sealed partial class QueryPlanner
         // Must be a simple column (no table prefix required for this optimization)
         columnName = colRef.ColumnName;
         return true;
-    }
-
-    /// <summary>
-    /// Deserializes an index key back to a WitSqlValue.
-    /// </summary>
-    private static WitSqlValue DeserializeIndexKey(byte[] indexKey, Types.WitDataType columnType)
-    {
-        if (indexKey.Length == 0)
-            return WitSqlValue.Null;
-
-        // Skip null marker byte if present
-        int offset = 0;
-        if (indexKey.Length > 0 && indexKey[0] == 0x01)
-            offset = 1;
-
-        var data = indexKey.AsSpan(offset);
-        if (data.Length == 0)
-            return WitSqlValue.Null;
-
-        try
-        {
-            // Handle integer types
-            if (columnType is Types.WitDataType.Int8 or Types.WitDataType.Int16 or 
-                Types.WitDataType.Int32 or Types.WitDataType.Int64 or
-                Types.WitDataType.UInt8 or Types.WitDataType.UInt16 or 
-                Types.WitDataType.UInt32 or Types.WitDataType.UInt64)
-            {
-                if (data.Length >= 8)
-                {
-                    var unsignedVal = System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(data);
-                    var value = unchecked((long)(unsignedVal ^ 0x8000000000000000UL));
-                    return WitSqlValue.FromInt(value);
-                }
-            }
-            
-            // Handle real/double types
-            if (columnType is Types.WitDataType.Float16 or Types.WitDataType.Float32 or Types.WitDataType.Float64)
-            {
-                if (data.Length >= 8)
-                {
-                    var bits = System.Buffers.Binary.BinaryPrimitives.ReadInt64BigEndian(data);
-                    // Reverse the transformation done during serialization
-                    if ((bits & long.MinValue) != 0)
-                    {
-                        // Was positive: flip sign bit back
-                        bits ^= long.MinValue;
-                    }
-                    else
-                    {
-                        // Was negative: flip all bits back
-                        bits = ~bits;
-                    }
-                    var value = BitConverter.Int64BitsToDouble(bits);
-                    return WitSqlValue.FromReal(value);
-                }
-            }
-            
-            // Handle string types - stored as UTF8
-            if (columnType is Types.WitDataType.StringFixed or Types.WitDataType.StringVariable)
-            {
-                var value = System.Text.Encoding.UTF8.GetString(data);
-                return WitSqlValue.FromText(value);
-            }
-            
-            // Handle date types
-            if (columnType is Types.WitDataType.DateOnly)
-            {
-                if (data.Length >= 4)
-                {
-                    var dayNumber = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(data);
-                    var value = DateOnly.FromDayNumber(dayNumber);
-                    return WitSqlValue.FromDateOnly(value);
-                }
-            }
-            
-            // Handle datetime types
-            if (columnType is Types.WitDataType.DateTime)
-            {
-                if (data.Length >= 8)
-                {
-                    var ticks = System.Buffers.Binary.BinaryPrimitives.ReadInt64BigEndian(data);
-                    var value = new DateTime(ticks, DateTimeKind.Utc);
-                    return WitSqlValue.FromDateTime(value);
-                }
-            }
-            
-            // Handle decimal
-            if (columnType is Types.WitDataType.Decimal)
-            {
-                // Decimal is stored as string in index for correct ordering
-                var strValue = System.Text.Encoding.UTF8.GetString(data);
-                if (decimal.TryParse(strValue, System.Globalization.CultureInfo.InvariantCulture, out var dec))
-                    return WitSqlValue.FromDecimal(dec);
-            }
-
-            // Handle boolean
-            if (columnType is Types.WitDataType.Boolean)
-            {
-                if (data.Length >= 1)
-                {
-                    return WitSqlValue.FromBool(data[0] != 0);
-                }
-            }
-
-            // Handle Guid
-            if (columnType is Types.WitDataType.Guid)
-            {
-                if (data.Length >= 16)
-                {
-                    var guid = new Guid(data[..16]);
-                    return WitSqlValue.FromGuid(guid);
-                }
-            }
-            
-            // Fallback - return as blob
-            return WitSqlValue.FromBlob(data.ToArray());
-        }
-        catch
-        {
-            // If deserialization fails, return NULL
-            return WitSqlValue.Null;
-        }
     }
 
     #endregion

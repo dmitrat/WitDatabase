@@ -100,7 +100,8 @@ public sealed class DmlOptimizer
             
             if (estimatedRows >= MIN_ROWS_FOR_OPTIMIZATION)
             {
-                var strategy = m_queryOptimizer.FindBestIndex(tableName, whereClause, indexes, estimatedRows);
+                var strategy = m_queryOptimizer.FindBestIndex(
+                    tableName, whereClause, indexes, estimatedRows, table: table);
                 if (strategy != null)
                 {
                     var indexIterator = CreateIndexIterator(tableName, strategy);
@@ -241,16 +242,12 @@ public sealed class DmlOptimizer
         
         if (pkIndex != null)
         {
-            // Use the PK index for O(log n) lookup
+            // Use the PK index for O(log n) lookup. The condition is applied to what it finds even when
+            // it says nothing more than the key: a value no key can stand for is answered with the whole
+            // table, and a DELETE must not take that for an answer.
             var indexIterator = m_context.Database.CreateIndexSeek(tableName, pkIndexName, [pkValue]);
-            
-            // If there are additional predicates, apply them as a filter
-            if (pkCondition.HasAdditionalPredicates)
-            {
-                return new IteratorFilter(indexIterator, fullWhereClause, m_context);
-            }
-            
-            return indexIterator;
+
+            return new IteratorFilter(indexIterator, fullWhereClause, m_context);
         }
 
         // Fallback: For single-column AUTOINCREMENT PK without explicit index,
@@ -258,8 +255,12 @@ public sealed class DmlOptimizer
         var pkColumn = table.Columns.FirstOrDefault(c => c.IsPrimaryKey);
         if (pkColumn is { IsAutoIncrement: true })
         {
-            long rowId = pkValue.AsInt64();
-            var row = m_context.Database.GetRowById(tableName, rowId);
+            // Only for a value that is a row id. 5.5 is none, and neither is 'abc'; forced into one
+            // they were 5 and 0, and DELETE FROM T WHERE Id = 5.5 deleted row 5.
+            if (!IndexKeyAlignment.TryAlign(pkValue, WitDataType.Int64, out var rowIdValue))
+                return null;
+
+            var row = m_context.Database.GetRowById(tableName, rowIdValue.AsInt64());
 
             if (row == null)
             {
@@ -325,8 +326,14 @@ public sealed class DmlOptimizer
         switch (strategy.AccessType)
         {
             case IndexAccessType.Seek:
-                var seekValue = evaluator.Evaluate(strategy.SeekValue!, dummyRow);
-                return m_context.Database.CreateIndexSeek(tableName, strategy.IndexName, [seekValue]);
+                // An index over several columns has a value for each, and no single one. Only the single
+                // one was looked at here, so UPDATE and DELETE with a condition on every column of such
+                // an index failed with a null reference.
+                var seekValues = (strategy.SeekValues ?? [strategy.SeekValue!])
+                    .Select(value => evaluator.Evaluate(value, dummyRow))
+                    .ToArray();
+
+                return m_context.Database.CreateIndexSeek(tableName, strategy.IndexName, seekValues);
 
             case IndexAccessType.RangeScan:
                 WitSqlValue? startValue = null;

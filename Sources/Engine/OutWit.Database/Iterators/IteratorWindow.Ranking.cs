@@ -1,6 +1,4 @@
 using OutWit.Database.Parser.Expressions;
-using OutWit.Database.Parser.Schema.Clauses;
-using OutWit.Database.Parser.Schema.Specs;
 using OutWit.Database.Values;
 
 namespace OutWit.Database.Iterators;
@@ -17,7 +15,7 @@ public sealed partial class IteratorWindow
         string funcName,
         WitSqlExpressionFunctionCall func,
         List<int> sortedIndices,
-        int partitionSize)
+        (int Start, int End)[] peers)
     {
         switch (funcName)
         {
@@ -26,11 +24,11 @@ public sealed partial class IteratorWindow
                 break;
 
             case "RANK":
-                EvaluateRank(selectIndex, func, sortedIndices);
+                EvaluateRank(selectIndex, sortedIndices, peers);
                 break;
 
             case "DENSE_RANK":
-                EvaluateDenseRank(selectIndex, func, sortedIndices);
+                EvaluateDenseRank(selectIndex, sortedIndices, peers);
                 break;
 
             case "NTILE":
@@ -38,11 +36,11 @@ public sealed partial class IteratorWindow
                 break;
 
             case "PERCENT_RANK":
-                EvaluatePercentRank(selectIndex, func, sortedIndices, partitionSize);
+                EvaluatePercentRank(selectIndex, sortedIndices, peers);
                 break;
 
             case "CUME_DIST":
-                EvaluateCumeDist(selectIndex, func, sortedIndices, partitionSize);
+                EvaluateCumeDist(selectIndex, sortedIndices, peers);
                 break;
         }
     }
@@ -56,67 +54,26 @@ public sealed partial class IteratorWindow
         }
     }
 
-    private void EvaluateRank(
-        int selectIndex,
-        WitSqlExpressionFunctionCall func,
-        List<int> sortedIndices)
+    private void EvaluateRank(int selectIndex, List<int> sortedIndices, (int Start, int End)[] peers)
     {
-        if (sortedIndices.Count == 0)
-            return;
-
-        var orderBy = func.Over?.OrderBy;
-        int currentRank = 1;
-        int sameRankCount = 0;
-        WitSqlValue? previousKey = null;
-
         for (int i = 0; i < sortedIndices.Count; i++)
         {
-            var row = m_windowedRows![sortedIndices[i]].SourceRow;
-            var currentKey = ComputeOrderKey(row, orderBy);
-
-            if (previousKey != null && !currentKey.Equals(previousKey.Value))
-            {
-                currentRank += sameRankCount;
-                sameRankCount = 1;
-            }
-            else
-            {
-                sameRankCount++;
-            }
-
-            m_windowedRows[sortedIndices[i]].WindowValues[selectIndex] =
-                WitSqlValue.FromInt(currentRank);
-
-            previousKey = currentKey;
+            m_windowedRows![sortedIndices[i]].WindowValues[selectIndex] =
+                WitSqlValue.FromInt(peers[i].Start + 1);
         }
     }
 
-    private void EvaluateDenseRank(
-        int selectIndex,
-        WitSqlExpressionFunctionCall func,
-        List<int> sortedIndices)
+    private void EvaluateDenseRank(int selectIndex, List<int> sortedIndices, (int Start, int End)[] peers)
     {
-        if (sortedIndices.Count == 0)
-            return;
-
-        var orderBy = func.Over?.OrderBy;
         int currentRank = 0;
-        WitSqlValue? previousKey = null;
 
         for (int i = 0; i < sortedIndices.Count; i++)
         {
-            var row = m_windowedRows![sortedIndices[i]].SourceRow;
-            var currentKey = ComputeOrderKey(row, orderBy);
-
-            if (previousKey == null || !currentKey.Equals(previousKey.Value))
-            {
+            if (peers[i].Start == i)
                 currentRank++;
-            }
 
-            m_windowedRows[sortedIndices[i]].WindowValues[selectIndex] =
+            m_windowedRows![sortedIndices[i]].WindowValues[selectIndex] =
                 WitSqlValue.FromInt(currentRank);
-
-            previousKey = currentKey;
         }
     }
 
@@ -159,82 +116,25 @@ public sealed partial class IteratorWindow
         }
     }
 
-    private void EvaluatePercentRank(
-        int selectIndex,
-        WitSqlExpressionFunctionCall func,
-        List<int> sortedIndices,
-        int partitionSize)
+    private void EvaluatePercentRank(int selectIndex, List<int> sortedIndices, (int Start, int End)[] peers)
     {
-        if (partitionSize <= 1)
-        {
-            foreach (var idx in sortedIndices)
-            {
-                m_windowedRows![idx].WindowValues[selectIndex] = WitSqlValue.FromReal(0.0);
-            }
-            return;
-        }
-
-        var orderBy = func.Over?.OrderBy;
-        int currentRank = 1;
-        int sameRankCount = 0;
-        WitSqlValue? previousKey = null;
-
         for (int i = 0; i < sortedIndices.Count; i++)
         {
-            var row = m_windowedRows![sortedIndices[i]].SourceRow;
-            var currentKey = ComputeOrderKey(row, orderBy);
+            var percentRank = sortedIndices.Count > 1
+                ? (double)peers[i].Start / (sortedIndices.Count - 1)
+                : 0.0;
 
-            if (previousKey != null && !currentKey.Equals(previousKey.Value))
-            {
-                currentRank += sameRankCount;
-                sameRankCount = 1;
-            }
-            else
-            {
-                sameRankCount++;
-            }
-
-            double percentRank = (double)(currentRank - 1) / (partitionSize - 1);
-            m_windowedRows[sortedIndices[i]].WindowValues[selectIndex] =
-                WitSqlValue.FromReal(percentRank);
-
-            previousKey = currentKey;
+            m_windowedRows![sortedIndices[i]].WindowValues[selectIndex] = WitSqlValue.FromReal(percentRank);
         }
     }
 
-    private void EvaluateCumeDist(
-        int selectIndex,
-        WitSqlExpressionFunctionCall func,
-        List<int> sortedIndices,
-        int partitionSize)
+    private void EvaluateCumeDist(int selectIndex, List<int> sortedIndices, (int Start, int End)[] peers)
     {
-        if (partitionSize == 0)
-            return;
-
-        var orderBy = func.Over?.OrderBy;
-
-        // For CUME_DIST, we need to count how many rows have values <= current row
+        // The share of the rows that stand before the current one or level with it.
         for (int i = 0; i < sortedIndices.Count; i++)
         {
-            var currentRow = m_windowedRows![sortedIndices[i]].SourceRow;
-            var currentKey = ComputeOrderKey(currentRow, orderBy);
-
-            // Count rows with value <= current (including ties)
-            int countLessOrEqual = 0;
-            for (int j = 0; j < sortedIndices.Count; j++)
-            {
-                var compareRow = m_windowedRows[sortedIndices[j]].SourceRow;
-                var compareKey = ComputeOrderKey(compareRow, orderBy);
-
-                if (CompareOrderKeys(compareKey, currentKey, orderBy) <= 0)
-                {
-                    countLessOrEqual++;
-                }
-            }
-
-            double cumeDist = (double)countLessOrEqual / partitionSize;
-            m_windowedRows[sortedIndices[i]].WindowValues[selectIndex] =
-                WitSqlValue.FromReal(cumeDist);
+            m_windowedRows![sortedIndices[i]].WindowValues[selectIndex] =
+                WitSqlValue.FromReal((double)(peers[i].End + 1) / sortedIndices.Count);
         }
     }
 

@@ -14,48 +14,6 @@ public sealed partial class IteratorWindow
 {
     #region Helper Methods
 
-    private WitSqlValue ComputeOrderKey(WitSqlRow row, IReadOnlyList<ClauseOrderByItem>? orderBy)
-    {
-        if (orderBy == null || orderBy.Count == 0)
-            return WitSqlValue.FromInt(0);
-
-        // For single ORDER BY, return the value directly
-        if (orderBy.Count == 1)
-        {
-            return m_evaluator.Evaluate(orderBy[0].Expression, row);
-        }
-
-        // For multiple ORDER BY, create a composite key
-        var parts = new string[orderBy.Count];
-        for (int i = 0; i < orderBy.Count; i++)
-        {
-            var value = m_evaluator.Evaluate(orderBy[i].Expression, row);
-            parts[i] = value.AsString();
-        }
-
-        return WitSqlValue.FromText(string.Join("\0", parts));
-    }
-
-    private int CompareOrderKeys(
-        WitSqlValue a,
-        WitSqlValue b,
-        IReadOnlyList<ClauseOrderByItem>? orderBy)
-    {
-        if (orderBy == null || orderBy.Count == 0)
-            return 0;
-
-        // Compare values
-        int result = a.CompareTo(b);
-
-        // Apply DESC if specified (only for single ORDER BY)
-        if (orderBy.Count == 1 && orderBy[0].Descending)
-        {
-            result = -result;
-        }
-
-        return result;
-    }
-
     private WitSqlRow BuildResultRow(WindowedRow windowedRow)
     {
         var values = new WitSqlValue[m_selectList.Count];

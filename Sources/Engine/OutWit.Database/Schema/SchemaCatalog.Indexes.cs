@@ -84,6 +84,29 @@ public sealed partial class SchemaCatalog
     }
 
     /// <summary>
+    /// Puts new definitions in the place of those with the same names.
+    /// </summary>
+    /// <param name="indexes">The definitions; one whose index is no longer there is passed over.</param>
+    public void ReplaceIndexes(IReadOnlyCollection<DefinitionIndex> indexes)
+    {
+        m_lock.EnterWriteLock();
+        try
+        {
+            foreach (var index in indexes)
+            {
+                if (m_indexes.ContainsKey(index.Name))
+                    m_indexes[index.Name] = index;
+            }
+
+            SaveSchema();
+        }
+        finally
+        {
+            m_lock.ExitWriteLock();
+        }
+    }
+
+    /// <summary>
     /// Drops an index.
     /// </summary>
     public bool DropIndex(string name)

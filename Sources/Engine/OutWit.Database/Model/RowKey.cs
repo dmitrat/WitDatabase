@@ -24,6 +24,20 @@ namespace OutWit.Database.Model
             m_hashCode = hash.ToHashCode();
         }
 
+        /// <summary>
+        /// Creates a key of values that are not a row.
+        /// </summary>
+        /// <param name="values">The values; the key keeps the array.</param>
+        public RowKey(WitSqlValue[] values)
+        {
+            m_values = values;
+            var hash = new HashCode();
+            foreach (var value in values)
+                hash.Add(value);
+
+            m_hashCode = hash.ToHashCode();
+        }
+
         public bool Equals(RowKey other)
         {
             if (m_values.Length != other.m_values.Length)

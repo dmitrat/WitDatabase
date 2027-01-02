@@ -46,7 +46,8 @@ public sealed partial class QueryPlanner
                 // a range predicate asks - an equality never pays for it.
                 var statistics = new IndexRangeStatistics(m_context.Database, table);
 
-                strategy = m_optimizer.FindBestIndex(tableName, whereClause, indexes, estimatedRowCount, statistics);
+                strategy = m_optimizer.FindBestIndex(
+                    tableName, whereClause, indexes, estimatedRowCount, statistics, table);
             }
         }
 

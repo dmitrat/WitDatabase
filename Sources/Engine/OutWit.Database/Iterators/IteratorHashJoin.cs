@@ -33,6 +33,8 @@ public sealed class IteratorHashJoin : IteratorBase
     private readonly bool m_buildIsLeft;
 
     private Dictionary<HashKey, List<WitSqlRow>>? m_hashTable;
+    private HashSet<WitSqlType>[] m_buildFamilies = [];
+    private Dictionary<HashKey, List<WitSqlRow>>? m_mixedMatches;
     private IEnumerator<WitSqlRow>? m_currentMatches;
     private WitSqlRow m_currentProbeRow;
     private bool m_probeRowMatched;
@@ -143,6 +145,50 @@ public sealed class IteratorHashJoin : IteratorBase
             values[i] = m_evaluator.Evaluate(keyExpr, row);
         }
         return new HashKey(values);
+    }
+
+    private void NoteBuildFamilies(HashKey key)
+    {
+        for (var i = 0; i < m_buildFamilies.Length; i++)
+            m_buildFamilies[i].Add(key[i].HashFamily);
+    }
+
+    /// <summary>
+    /// Finds the build rows whose key equals the one of a probe row.
+    /// </summary>
+    /// <remarks>
+    /// Values of one family that are equal have the same hash, and a lookup finds them. Values of two
+    /// families can be equal as well - the text '5' and the number 5, a date and the text that reads as
+    /// it - and have no hash in common, so where the sides of a join differ in type the keys are
+    /// compared one by one, once for every key of the probe side.
+    /// </remarks>
+    private List<WitSqlRow>? FindMatches(HashKey key)
+    {
+        if (!IsMixed(key))
+            return m_hashTable!.GetValueOrDefault(key);
+
+        m_mixedMatches ??= new Dictionary<HashKey, List<WitSqlRow>>();
+
+        if (!m_mixedMatches.TryGetValue(key, out var matches))
+        {
+            matches = m_hashTable!.Where(pair => pair.Key.Equals(key)).SelectMany(pair => pair.Value).ToList();
+            m_mixedMatches[key] = matches;
+        }
+
+        return matches;
+    }
+
+    private bool IsMixed(HashKey key)
+    {
+        for (var i = 0; i < m_buildFamilies.Length; i++)
+        {
+            var families = m_buildFamilies[i];
+
+            if (families.Count > 1 || !families.Contains(key[i].HashFamily))
+                return families.Count > 0;
+        }
+
+        return false;
     }
 
     private WitSqlRow CombineRows(WitSqlRow probeRow, WitSqlRow buildRow)
@@ -284,6 +330,8 @@ public sealed class IteratorHashJoin : IteratorBase
 
         // Build phase: create hash table from build side
         m_hashTable = new Dictionary<HashKey, List<WitSqlRow>>();
+        m_mixedMatches = null;
+        m_buildFamilies = m_joinKeys.Select(_ => new HashSet<WitSqlType>()).ToArray();
 
         while (m_buildSide.MoveNext())
         {
@@ -298,6 +346,7 @@ public sealed class IteratorHashJoin : IteratorBase
             {
                 bucket = new List<WitSqlRow>();
                 m_hashTable[key] = bucket;
+                NoteBuildFamilies(key);
             }
             bucket.Add(row);
         }
@@ -341,7 +390,7 @@ public sealed class IteratorHashJoin : IteratorBase
                 continue;
             }
 
-            if (m_hashTable!.TryGetValue(key, out var matches))
+            if (FindMatches(key) is { } matches)
             {
                 m_currentMatches = matches.GetEnumerator();
                 if (TryGetNextMatch())
@@ -367,6 +416,7 @@ public sealed class IteratorHashJoin : IteratorBase
         m_buildSide.Reset();
         m_probeSide.Reset();
         m_hashTable = null;
+        m_mixedMatches = null;
         m_currentMatches = null;
         m_probeRowMatched = false;
         m_probeExhausted = false;
@@ -453,6 +503,8 @@ public sealed class IteratorHashJoin : IteratorBase
         }
 
         public bool HasNull => m_hasNull;
+
+        public WitSqlValue this[int index] => index == 0 ? m_v0 : m_extra![index - 1];
 
         public bool Equals(HashKey other)
         {

@@ -163,14 +163,13 @@ public sealed partial class ExpressionEvaluator
         if (json.IsNull)
             return WitSqlValue.Null;
 
-        var path = NormalizePath(args[1].AsString());
-        var jsonStr = json.AsString();
+        if (!JsonPath.TryParse(args[1].AsString(), out var steps))
+            return args[0];
 
         try
         {
-            using var doc = JsonDocument.Parse(jsonStr);
-            var result = RemoveAtPath(doc.RootElement, path);
-            return WitSqlValue.FromJsonString(result);
+            using var doc = JsonDocument.Parse(json.AsString());
+            return WitSqlValue.FromJsonString(new JsonPathEditor(steps).Remove(doc.RootElement));
         }
         catch
         {
@@ -254,18 +253,6 @@ public sealed partial class ExpressionEvaluator
     }
 
     /// <summary>
-    /// Normalizes a JSON path by removing leading "$." or "$".
-    /// </summary>
-    private static string NormalizePath(string path)
-    {
-        if (path.StartsWith("$."))
-            return path[2..];
-        if (path.StartsWith("$"))
-            return path[1..];
-        return path;
-    }
-
-    /// <summary>
     /// Modifies JSON at specified path.
     /// </summary>
     private static WitSqlValue ModifyJson(WitSqlValue[] args, bool insertOnly, bool replaceOnly)
@@ -277,200 +264,23 @@ public sealed partial class ExpressionEvaluator
         if (json.IsNull)
             return WitSqlValue.Null;
 
-        var path = NormalizePath(args[1].AsString());
+        if (!JsonPath.TryParse(args[1].AsString(), out var steps))
+            return args[0];
+
         var newValue = args[2];
-        var jsonStr = json.AsString();
 
         try
         {
-            using var doc = JsonDocument.Parse(jsonStr);
-            var result = SetAtPath(doc.RootElement, path, newValue, insertOnly, replaceOnly);
-            return WitSqlValue.FromJsonString(result);
+            using var doc = JsonDocument.Parse(json.AsString());
+            return WitSqlValue.FromJsonString(new JsonPathEditor(steps).Set(
+                doc.RootElement,
+                writer => WriteJsonValue(writer, newValue),
+                replace: !insertOnly,
+                create: !replaceOnly));
         }
         catch
         {
             return args[0];
-        }
-    }
-
-    /// <summary>
-    /// Sets a value at a JSON path, returning modified JSON string.
-    /// </summary>
-    private static string SetAtPath(JsonElement root, string path, WitSqlValue value, bool insertOnly, bool replaceOnly)
-    {
-        using var stream = new MemoryStream();
-        using var writer = new Utf8JsonWriter(stream);
-
-        if (string.IsNullOrEmpty(path))
-        {
-            // Replace root
-            WriteJsonValue(writer, value);
-            writer.Flush();
-            return System.Text.Encoding.UTF8.GetString(stream.ToArray());
-        }
-
-        SetAtPathRecursive(writer, root, path.Split('.'), 0, value, insertOnly, replaceOnly);
-        writer.Flush();
-        return System.Text.Encoding.UTF8.GetString(stream.ToArray());
-    }
-
-    /// <summary>
-    /// Recursively sets value at path.
-    /// </summary>
-    private static void SetAtPathRecursive(
-        Utf8JsonWriter writer,
-        JsonElement current,
-        string[] pathParts,
-        int partIndex,
-        WitSqlValue newValue,
-        bool insertOnly,
-        bool replaceOnly)
-    {
-        if (current.ValueKind == JsonValueKind.Object)
-        {
-            writer.WriteStartObject();
-
-            var targetKey = partIndex < pathParts.Length ? pathParts[partIndex] : null;
-            bool keyFound = false;
-
-            foreach (var prop in current.EnumerateObject())
-            {
-                if (targetKey != null && prop.Name.Equals(targetKey, StringComparison.OrdinalIgnoreCase))
-                {
-                    keyFound = true;
-                    writer.WritePropertyName(prop.Name);
-
-                    if (partIndex == pathParts.Length - 1)
-                    {
-                        // Last path segment - set value
-                        if (insertOnly)
-                        {
-                            // INSERT: keep existing value
-                            WriteJsonElement(writer, prop.Value);
-                        }
-                        else
-                        {
-                            // SET or REPLACE: write new value
-                            WriteJsonValue(writer, newValue);
-                        }
-                    }
-                    else
-                    {
-                        // Recurse deeper
-                        SetAtPathRecursive(writer, prop.Value, pathParts, partIndex + 1, newValue, insertOnly, replaceOnly);
-                    }
-                }
-                else
-                {
-                    writer.WritePropertyName(prop.Name);
-                    WriteJsonElement(writer, prop.Value);
-                }
-            }
-
-            // Add new key if not found and not replaceOnly
-            if (targetKey != null && !keyFound && !replaceOnly)
-            {
-                writer.WritePropertyName(targetKey);
-                if (partIndex == pathParts.Length - 1)
-                {
-                    WriteJsonValue(writer, newValue);
-                }
-                else
-                {
-                    // Create nested object
-                    writer.WriteStartObject();
-                    writer.WriteEndObject();
-                }
-            }
-
-            writer.WriteEndObject();
-        }
-        else if (current.ValueKind == JsonValueKind.Array)
-        {
-            writer.WriteStartArray();
-            foreach (var item in current.EnumerateArray())
-            {
-                WriteJsonElement(writer, item);
-            }
-            writer.WriteEndArray();
-        }
-        else
-        {
-            WriteJsonElement(writer, current);
-        }
-    }
-
-    /// <summary>
-    /// Removes a value at a JSON path, returning modified JSON string.
-    /// </summary>
-    private static string RemoveAtPath(JsonElement root, string path)
-    {
-        using var stream = new MemoryStream();
-        using var writer = new Utf8JsonWriter(stream);
-
-        if (string.IsNullOrEmpty(path))
-        {
-            // Cannot remove root - return null JSON
-            writer.WriteNullValue();
-            writer.Flush();
-            return System.Text.Encoding.UTF8.GetString(stream.ToArray());
-        }
-
-        RemoveAtPathRecursive(writer, root, path.Split('.'), 0);
-        writer.Flush();
-        return System.Text.Encoding.UTF8.GetString(stream.ToArray());
-    }
-
-    /// <summary>
-    /// Recursively removes value at path.
-    /// </summary>
-    private static void RemoveAtPathRecursive(
-        Utf8JsonWriter writer,
-        JsonElement current,
-        string[] pathParts,
-        int partIndex)
-    {
-        if (current.ValueKind == JsonValueKind.Object)
-        {
-            writer.WriteStartObject();
-
-            var targetKey = partIndex < pathParts.Length ? pathParts[partIndex] : null;
-
-            foreach (var prop in current.EnumerateObject())
-            {
-                if (targetKey != null && prop.Name.Equals(targetKey, StringComparison.OrdinalIgnoreCase))
-                {
-                    if (partIndex == pathParts.Length - 1)
-                    {
-                        // Last path segment - skip this property (remove it)
-                        continue;
-                    }
-
-                    // Recurse deeper
-                    writer.WritePropertyName(prop.Name);
-                    RemoveAtPathRecursive(writer, prop.Value, pathParts, partIndex + 1);
-                }
-                else
-                {
-                    writer.WritePropertyName(prop.Name);
-                    WriteJsonElement(writer, prop.Value);
-                }
-            }
-
-            writer.WriteEndObject();
-        }
-        else if (current.ValueKind == JsonValueKind.Array)
-        {
-            writer.WriteStartArray();
-            foreach (var item in current.EnumerateArray())
-            {
-                WriteJsonElement(writer, item);
-            }
-            writer.WriteEndArray();
-        }
-        else
-        {
-            WriteJsonElement(writer, current);
         }
     }
 
@@ -512,7 +322,7 @@ public sealed partial class ExpressionEvaluator
                 var jsonStr = value.AsString();
                 using (var innerDoc = JsonDocument.Parse(jsonStr))
                 {
-                    WriteJsonElement(writer, innerDoc.RootElement);
+                    innerDoc.RootElement.WriteTo(writer);
                 }
                 break;
 
@@ -546,59 +356,6 @@ public sealed partial class ExpressionEvaluator
 
             default:
                 writer.WriteStringValue(value.AsString());
-                break;
-        }
-    }
-
-    /// <summary>
-    /// Writes a JsonElement to the writer.
-    /// </summary>
-    private static void WriteJsonElement(Utf8JsonWriter writer, JsonElement element)
-    {
-        switch (element.ValueKind)
-        {
-            case JsonValueKind.Object:
-                writer.WriteStartObject();
-                foreach (var prop in element.EnumerateObject())
-                {
-                    writer.WritePropertyName(prop.Name);
-                    WriteJsonElement(writer, prop.Value);
-                }
-                writer.WriteEndObject();
-                break;
-
-            case JsonValueKind.Array:
-                writer.WriteStartArray();
-                foreach (var item in element.EnumerateArray())
-                {
-                    WriteJsonElement(writer, item);
-                }
-                writer.WriteEndArray();
-                break;
-
-            case JsonValueKind.String:
-                writer.WriteStringValue(element.GetString());
-                break;
-
-            case JsonValueKind.Number:
-                if (element.TryGetInt64(out var l))
-                    writer.WriteNumberValue(l);
-                else
-                    writer.WriteNumberValue(element.GetDouble());
-                break;
-
-            case JsonValueKind.True:
-                writer.WriteBooleanValue(true);
-                break;
-
-            case JsonValueKind.False:
-                writer.WriteBooleanValue(false);
-                break;
-
-            case JsonValueKind.Null:
-            case JsonValueKind.Undefined:
-            default:
-                writer.WriteNullValue();
                 break;
         }
     }

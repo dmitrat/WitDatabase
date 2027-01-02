@@ -821,13 +821,17 @@ public sealed partial class StatementExecutor
                 {
                     try
                     {
-                        using var seekIterator = m_context.Database.CreateIndexSeek(tableName, index.Name, keyValues);
+                        // In the order of the index, which may be another than that of the constraint.
+                        var indexValues = index.Columns.Select(c => row[c]).ToArray();
+                        using var seekIterator = m_context.Database.CreateIndexSeek(tableName, index.Name, indexValues);
                         seekIterator.Open();
                         
                         while (seekIterator.MoveNext())
                         {
                             var existingRowId = seekIterator.Current["_rowid"].AsInt64();
-                            if (existingRowId != excludeRowId)
+
+                            // What the seek gives may be every row, when no key can stand for a value.
+                            if (existingRowId != excludeRowId && IsUniqueViolation(row, seekIterator.Current, columns))
                             {
                                 throw new InvalidOperationException(
                                     $"UNIQUE constraint failed: {tableName}.{columns[0]}");

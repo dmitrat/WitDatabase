@@ -24,7 +24,7 @@ namespace OutWit.Database.Values
                 _ => default
             };
 
-            return ExtractFromElement(element, NormalizePath(path));
+            return ExtractFromElement(element, path);
         }
 
         /// <summary>
@@ -90,61 +90,26 @@ namespace OutWit.Database.Values
             };
         }
 
-        private static string NormalizePath(string path)
-        {
-            // Remove leading "$." if present
-            if (path.StartsWith("$."))
-                return path[2..];
-            if (path.StartsWith("$"))
-                return path[1..];
-            return path;
-        }
-
         private static WitSqlValue ExtractFromElement(JsonElement element, string path)
         {
-            if (string.IsNullOrEmpty(path))
-                return JsonElementToSqlValue(element);
+            if (!JsonPath.TryParse(path, out var steps))
+                return Null;
 
-            // Split path by '.' handling array indices
-            var parts = path.Split('.');
             var current = element;
 
-            foreach (var part in parts)
+            foreach (var step in steps)
             {
-                if (string.IsNullOrEmpty(part))
-                    continue;
-
-                // Check for array index: "items[0]" or just "[0]"
-                var bracketIndex = part.IndexOf('[');
-                if (bracketIndex >= 0)
+                if (step.Name != null)
                 {
-                    // Get property name before bracket (if any)
-                    if (bracketIndex > 0)
-                    {
-                        var propName = part[..bracketIndex];
-                        if (current.ValueKind != JsonValueKind.Object || !current.TryGetProperty(propName, out current))
-                            return Null;
-                    }
-
-                    // Parse array index
-                    var endBracket = part.IndexOf(']', bracketIndex);
-                    if (endBracket < 0)
+                    if (current.ValueKind != JsonValueKind.Object || !current.TryGetProperty(step.Name, out current))
                         return Null;
-
-                    var indexStr = part[(bracketIndex + 1)..endBracket];
-                    if (!int.TryParse(indexStr, out var index))
-                        return Null;
-
-                    if (current.ValueKind != JsonValueKind.Array || index < 0 || index >= current.GetArrayLength())
-                        return Null;
-
-                    current = current[index];
                 }
                 else
                 {
-                    // Regular property access
-                    if (current.ValueKind != JsonValueKind.Object || !current.TryGetProperty(part, out current))
+                    if (current.ValueKind != JsonValueKind.Array || step.Index >= current.GetArrayLength())
                         return Null;
+
+                    current = current[step.Index];
                 }
             }
 
