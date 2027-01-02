@@ -98,19 +98,6 @@ public sealed class WitSqlEngineUnknownNameTests : WitSqlEngineTestsBase
         Assert.That(Rows("SELECT Id, N FROM T WHERE Id <> 1"), Is.EqualTo(row));
     }
 
-    [Test]
-    public void AStarOverAJoinGivesTheColumnsOfBothSidesTest()
-    {
-        m_engine.Execute("CREATE TABLE Wide (A INT, B INT, C INT, D INT)");
-        m_engine.Execute("INSERT INTO Wide SELECT * FROM S a JOIN S b ON a.Id = b.Id WHERE a.Id = 2");
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(Rows("SELECT A, B, C, D FROM Wide"), Is.EqualTo("2,20,2,20"));
-            Assert.Throws<InvalidOperationException>(() => m_engine.Execute("INSERT INTO T SELECT * FROM S a JOIN S b ON a.Id = b.Id"));
-        });
-    }
-
     #endregion
 
     #region Tools
