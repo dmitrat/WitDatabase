@@ -117,6 +117,13 @@ action:
     NO ACTION | RESTRICT | CASCADE | SET NULL | SET DEFAULT
 ```
 
+**A primary key holds no `NULL`.** Every column of it is `NOT NULL`, whether or not the definition says so, and a
+column declared `NULL` cannot be part of it. A table created by 15.1.0 or before takes `NULL` in its key until
+`ALTER TABLE ... ALTER COLUMN ... SET NOT NULL` is carried out on it.
+
+**A `BIGINT` key of one column, and one with `AUTOINCREMENT`, makes its own values.** An `INSERT` that leaves it out
+or gives `NULL` for it gets the next number.
+
 **Examples:**
 
 ```sql
@@ -1161,6 +1168,9 @@ SAVEPOINT savepoint_name;
 RELEASE SAVEPOINT savepoint_name;
 ROLLBACK TO SAVEPOINT savepoint_name;
 ```
+
+**A statement happens completely or not at all.** One that fails takes back the rows it has written. Inside a
+transaction the statements before it stay, and the transaction stays open: go on, or `ROLLBACK`.
 
 ---
 

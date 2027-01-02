@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+### A statement is whole inside a transaction, and a primary key holds no NULL
+
+- **A statement that fails inside a transaction leaves none of its rows.** An `INSERT` of three rows that failed
+  on the third kept the first two, and a `COMMIT` after the error was handled made them permanent. The same for
+  `UPDATE`, `DELETE`, `MERGE` and `CALL`, and for a prepared statement. The transaction stays open and keeps what
+  the statements before did. Outside a transaction this was so already.
+- **A savepoint costs what changes after it.** It was a copy of everything the transaction had written, so that
+  savepoints in a long transaction took time with its square.
+- **After `TRUNCATE` and `ROLLBACK TO SAVEPOINT` the table takes new rows.** Its key counter stayed at the start,
+  and every insert was refused with "The table's key counter is behind its rows".
+- **A return to a savepoint does not forget a table that another session has created meanwhile.**
+- **A primary key holds no `NULL`** in a table created from now on, of one column or of several: `INSERT`, `UPDATE`
+  and `MERGE` are refused. It took `NULL` any number of times. A column that is declared `NULL` and is part of the
+  key is refused, and so is `DROP NOT NULL` on a key.
+- **`NULL` for a generated key is the next number**, in a table of an earlier version as well:
+  `INSERT INTO T (Id, N) VALUES (NULL, 1)`. The row was stored with `NULL` for its key and was not found by any.
+- **`NOT NULL` holds in `INSERT ... SELECT`** and where a foreign key is `ON DELETE` or `ON UPDATE` `SET NULL` or
+  `SET DEFAULT`. Both wrote `NULL` into such a column.
+- **`INSERT ... SELECT` and `MERGE` with keys of their own move the key counter behind them**, and the insert after
+  them is no longer refused. `LAST_INSERT_ROWID()` knows the last row of an `INSERT ... SELECT`, and a row that
+  `MERGE` inserts has its `ROWVERSION`.
+- **The columns of an outer join say that they may be `NULL`.** `DataTable.Load` refused a row without a partner
+  when the table had a `NOT NULL` column.
+
+**Before you update:**
+
+- **A table made by 15.1.0 or before keeps its definition**, and its key goes on taking `NULL` where it is not a
+  generated one. Give the rows a key and say `ALTER TABLE T ALTER COLUMN Id SET NOT NULL` to bring it under the rule.
+- **A dump of such a table with `NULL` in its key does not go into a new one**: the `INSERT` is refused.
+
 ### An index, a join and a rollback answer as the rows do
 
 Found by a mutation study of the query engine and by asking the same question of a table with an index and of

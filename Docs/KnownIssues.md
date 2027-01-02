@@ -1758,24 +1758,16 @@ affected, and neither is text without such characters.
 
 ---
 
-## 32. A statement that fails inside a transaction keeps the rows it had written
+## 32. A prepared statement outside a transaction is neither whole nor committed
 
 > **OPEN.** Measured 2027-01-02.
 
-```sql
-CREATE TABLE T (Id BIGINT PRIMARY KEY, N INT UNIQUE);
-BEGIN;
-INSERT INTO T VALUES (1, 1), (2, 2), (3, 1);   -- UNIQUE constraint failed
-COMMIT;
-SELECT COUNT(*) FROM T;                        -- 2, where SQLite answers 0
-```
+A statement is carried out whole or not at all, inside a transaction and outside of one. The exception is a
+prepared statement (`engine.Prepare`, `BulkInsert`, and a command on which `Prepare()` was called) **outside** a
+transaction: it goes past the place that makes a statement whole. The rows before the one that failed stay, and
+what it wrote is not committed by itself: it reaches the file with the next commit or when the database is closed.
 
-Outside a transaction a statement is carried out whole or not at all. Inside one the rows before the one that
-failed stay, and a `COMMIT` keeps them. Roll back after an error, or set a savepoint before the statement.
-
-The same holds **outside** a transaction for a prepared statement (`engine.Prepare`, and a command on which
-`Prepare()` was called): it goes past the place that makes a statement whole. Nor is it committed by itself, so
-what it wrote reaches the file with the next commit or when the database is closed.
+Begin a transaction around prepared statements. It is faster as well, because the file is written once.
 
 ---
 
