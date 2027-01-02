@@ -9,8 +9,8 @@ namespace OutWit.Database.EntityFramework.Tests.Integration;
 /// What .NET answers for a method and what the database answers for its translation, row by row.
 /// </summary>
 /// <remarks>
-/// In 15.1.0 and before <c>Math.Min(a, b)</c> went out as the aggregate <c>MIN</c> and the query had one
-/// row, and <c>Math.Log(x, b)</c> lost its base. Both had tests, which asked whether .NET has the method.
+/// In 15.1.0 and before <c>Math.Log(x, b)</c> lost its base. It had a test, which asked whether .NET has the
+/// method. <c>Math.Min(a, b)</c> had one too, and did not reach the database at all until after 16.0.0.
 /// </remarks>
 [TestFixture]
 public sealed class TranslatedFunctionsTests
@@ -21,7 +21,7 @@ public sealed class TranslatedFunctionsTests
     [
         new()
         {
-            Id = 1, N = 7, M = 3, L = 5_000_000_000, K = 4, D = 2.5, E = 0.25, C = 12.345m, B = 3.5m, S = "Hello World", T = "lo",
+            Id = 1, N = 7, M = 3, O = 5, L = 5_000_000_000, K = 4, D = 2.5, E = 0.25, C = 12.345m, B = 3.5m, S = "Hello World", T = "lo",
             At = new DateTime(2026, 3, 31, 13, 45, 30, 123), On = new DateOnly(2026, 12, 31), Clock = new TimeOnly(23, 59, 58, 7),
             Span = new TimeSpan(1, 2, 3, 4, 5)
         },
@@ -33,7 +33,7 @@ public sealed class TranslatedFunctionsTests
         },
         new()
         {
-            Id = 3, N = 0, M = 1, L = 0, K = 1, D = 1000, E = 10, C = 100m, B = 100m, S = "a_b%c", T = "_",
+            Id = 3, N = 0, M = 1, O = -4, L = 0, K = 1, D = 1000, E = 10, C = 100m, B = 100m, S = "a_b%c", T = "_",
             At = new DateTime(1999, 12, 31, 23, 59, 59, 999), On = new DateOnly(2000, 1, 1), Clock = new TimeOnly(12, 0, 0),
             Span = TimeSpan.Zero
         },
@@ -90,6 +90,13 @@ public sealed class TranslatedFunctionsTests
         yield return Of(x => Math.Max(x.C, x.B));
         yield return Of(x => Math.Max(0, Math.Min(x.N, 10)));
         yield return Of(x => Math.Min(x.N, x.M) + x.Id);
+        yield return Of(x => new[] { x.N, x.M }.Min());
+        yield return Of(x => new[] { x.N, x.M, x.Id }.Max());
+        yield return Of(x => new[] { x.D, x.E, 1.5 }.Min());
+        yield return Of(x => new[] { x.O, x.N }.Min());
+        yield return Of(x => new[] { x.O, null, x.N }.Max());
+        yield return Of(x => new[] { x.O, null }.Max());
+        yield return Of(x => Math.Min(x.O ?? 0, x.N));
         yield return Of(x => Math.Abs(x.N));
         yield return Of(x => Math.Abs(x.C));
         yield return Of(x => Math.Sign(x.D));
@@ -192,19 +199,12 @@ public sealed class TranslatedFunctionsTests
         yield return Of(x => x.On.Year);
         yield return Of(x => x.On.DayOfYear);
         yield return Of(x => x.On.DayOfWeek);
-        yield return Of(x => x.On.AddDays(1));
-        yield return Of(x => x.On.AddMonths(-1));
-        yield return Of(x => x.On.AddYears(1));
-        yield return Of(x => DateOnly.FromDateTime(x.At));
         yield return Of(x => x.On.Month);
         yield return Of(x => x.On.Day);
         yield return Of(x => x.Clock.Hour);
         yield return Of(x => x.Clock.Minute);
         yield return Of(x => x.Clock.Millisecond);
         yield return Of(x => x.Clock.Second);
-        yield return Of(x => x.Clock.AddHours(1));
-        yield return Of(x => x.Clock.AddMinutes(-90));
-        yield return Of(x => TimeOnly.FromDateTime(x.At));
         yield return Of(x => x.Span.Hours);
         yield return Of(x => x.Span.Minutes);
         yield return Of(x => x.Span.Seconds);
@@ -213,8 +213,23 @@ public sealed class TranslatedFunctionsTests
         yield return Of(x => x.Span.TotalHours);
         yield return Of(x => x.Span.TotalMinutes);
         yield return Of(x => x.Span.TotalSeconds);
-        yield return Of(x => x.Span.TotalMilliseconds);
-        yield return Of(x => x.Span.Days);
+    }
+
+    #endregion
+
+    #region Not Translated Tests
+
+    private static IEnumerable<TestCaseData> NotTranslated()
+    {
+        yield return Refused(x => x.On.AddDays(1));
+        yield return Refused(x => x.On.AddMonths(-1));
+        yield return Refused(x => x.On.AddYears(1));
+        yield return Refused(x => DateOnly.FromDateTime(x.At));
+        yield return Refused(x => x.Clock.AddHours(1));
+        yield return Refused(x => x.Clock.AddMinutes(-90));
+        yield return Refused(x => TimeOnly.FromDateTime(x.At));
+        yield return Refused(x => x.Span.TotalMilliseconds);
+        yield return Refused(x => x.Span.Days);
     }
 
     #endregion
@@ -227,6 +242,31 @@ public sealed class TranslatedFunctionsTests
     public async Task TheDatabaseAnswersWhatDotNetAnswersTestAsync(Func<TranslatedFunctionsTests, Task> check)
     {
         await check(this);
+    }
+
+    /// <summary>
+    /// What the provider does not translate is refused by EF where the database would need it, and not
+    /// answered wrongly. Whoever adds a translation moves the line to the lists above.
+    /// </summary>
+    [TestCaseSource(nameof(NotTranslated))]
+    public async Task WhatIsNotTranslatedIsRefusedTestAsync(Func<TranslatedFunctionsTests, Task> check)
+    {
+        await check(this);
+    }
+
+    [Test]
+    public async Task TheLeastOfARowIsAskedOfTheDatabaseTestAsync()
+    {
+        await using var context = Open();
+
+        var query = context.Samples
+            .Where(sample => Math.Min(sample.N, sample.M) < EF.Functions.Greatest(sample.Id, 0, -5))
+            .Select(sample => sample.Id);
+
+        Assert.That(query.ToQueryString(), Does.Contain("LEAST(").And.Contain("GREATEST("));
+        Assert.That(
+            await query.ToListAsync(),
+            Is.EquivalentTo(SAMPLES.Where(sample => Math.Min(sample.N, sample.M) < sample.Id).Select(sample => sample.Id)));
     }
 
     /// <summary>
@@ -258,15 +298,30 @@ public sealed class TranslatedFunctionsTests
             .SetArgDisplayNames(expression.Body.ToString());
     }
 
+    private static TestCaseData Refused<T>(Expression<Func<Sample, T>> expression)
+    {
+        return new TestCaseData((Func<TranslatedFunctionsTests, Task>)(tests => tests.RefusedAsync(expression)))
+            .SetArgDisplayNames(expression.Body.ToString());
+    }
+
+    private async Task RefusedAsync<T>(Expression<Func<Sample, T>> expression)
+    {
+        await using var context = Open();
+
+        Assert.That(
+            async () => await context.Samples.OrderBy(expression).ToListAsync(),
+            Throws.InvalidOperationException.With.Message.Contains("could not be translated"));
+    }
+
     private async Task CompareAsync<T>(Expression<Func<Sample, T>> expression)
     {
         await using var context = Open();
 
-        // The value is asked beside the key, and DISTINCT over both leaves it to the database: what EF
-        // cannot translate it would otherwise work out itself after the rows have come
+        // The rows are sorted by the value, which is the database's work. Without that EF works out what it
+        // cannot translate by itself, after the rows have come, and .NET would be compared with .NET
         var answered = (await context.Samples
+                .OrderBy(expression)
                 .Select(Beside(expression))
-                .Distinct()
                 .ToListAsync())
             .ToDictionary(answer => answer.Id, answer => answer.Value);
 
@@ -323,6 +378,8 @@ public sealed class TranslatedFunctionsTests
         public int N { get; set; }
 
         public int M { get; set; }
+
+        public int? O { get; set; }
 
         public long L { get; set; }
 

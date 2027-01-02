@@ -50,16 +50,6 @@ public sealed class WitMathMethodTranslator : IMethodCallTranslator
     private static readonly MethodInfo MATH_ATAN = typeof(Math).GetRuntimeMethod(nameof(Math.Atan), [typeof(double)])!;
     private static readonly MethodInfo MATH_ATAN2 = typeof(Math).GetRuntimeMethod(nameof(Math.Atan2), [typeof(double), typeof(double)])!;
 
-    private static readonly MethodInfo MATH_MAX_INT = typeof(Math).GetRuntimeMethod(nameof(Math.Max), [typeof(int), typeof(int)])!;
-    private static readonly MethodInfo MATH_MAX_LONG = typeof(Math).GetRuntimeMethod(nameof(Math.Max), [typeof(long), typeof(long)])!;
-    private static readonly MethodInfo MATH_MAX_DOUBLE = typeof(Math).GetRuntimeMethod(nameof(Math.Max), [typeof(double), typeof(double)])!;
-    private static readonly MethodInfo MATH_MAX_DECIMAL = typeof(Math).GetRuntimeMethod(nameof(Math.Max), [typeof(decimal), typeof(decimal)])!;
-
-    private static readonly MethodInfo MATH_MIN_INT = typeof(Math).GetRuntimeMethod(nameof(Math.Min), [typeof(int), typeof(int)])!;
-    private static readonly MethodInfo MATH_MIN_LONG = typeof(Math).GetRuntimeMethod(nameof(Math.Min), [typeof(long), typeof(long)])!;
-    private static readonly MethodInfo MATH_MIN_DOUBLE = typeof(Math).GetRuntimeMethod(nameof(Math.Min), [typeof(double), typeof(double)])!;
-    private static readonly MethodInfo MATH_MIN_DECIMAL = typeof(Math).GetRuntimeMethod(nameof(Math.Min), [typeof(decimal), typeof(decimal)])!;
-
     private static readonly MethodInfo MATH_SIGN_INT = typeof(Math).GetRuntimeMethod(nameof(Math.Sign), [typeof(int)])!;
     private static readonly MethodInfo MATH_SIGN_LONG = typeof(Math).GetRuntimeMethod(nameof(Math.Sign), [typeof(long)])!;
     private static readonly MethodInfo MATH_SIGN_DOUBLE = typeof(Math).GetRuntimeMethod(nameof(Math.Sign), [typeof(double)])!;
@@ -81,8 +71,6 @@ public sealed class WitMathMethodTranslator : IMethodCallTranslator
     private static readonly HashSet<MethodInfo> ROUND_METHODS = [MATH_ROUND_DECIMAL, MATH_ROUND_DOUBLE];
     private static readonly HashSet<MethodInfo> ROUND_DIGITS_METHODS = [MATH_ROUND_DECIMAL_DIGITS, MATH_ROUND_DOUBLE_DIGITS];
     private static readonly HashSet<MethodInfo> TRUNCATE_METHODS = [MATH_TRUNCATE_DECIMAL, MATH_TRUNCATE_DOUBLE];
-    private static readonly HashSet<MethodInfo> MAX_METHODS = [MATH_MAX_INT, MATH_MAX_LONG, MATH_MAX_DOUBLE, MATH_MAX_DECIMAL];
-    private static readonly HashSet<MethodInfo> MIN_METHODS = [MATH_MIN_INT, MATH_MIN_LONG, MATH_MIN_DOUBLE, MATH_MIN_DECIMAL];
     private static readonly HashSet<MethodInfo> SIGN_METHODS = [MATH_SIGN_INT, MATH_SIGN_LONG, MATH_SIGN_DOUBLE, MATH_SIGN_DECIMAL];
 
     #endregion
@@ -211,17 +199,6 @@ public sealed class WitMathMethodTranslator : IMethodCallTranslator
         if (method == MATH_ATAN2)
         {
             return CreateFunction("ATAN2", arguments, typeof(double));
-        }
-
-        if (MAX_METHODS.Contains(method))
-        {
-            // Not MAX, which is the aggregate: with it the query had one row
-            return CreateFunction("GREATEST", arguments, method.ReturnType);
-        }
-
-        if (MIN_METHODS.Contains(method))
-        {
-            return CreateFunction("LEAST", arguments, method.ReturnType);
         }
 
         if (SIGN_METHODS.Contains(method))

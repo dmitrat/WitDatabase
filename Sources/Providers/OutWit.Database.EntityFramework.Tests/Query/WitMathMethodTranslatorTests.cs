@@ -157,36 +157,6 @@ public class WitMathMethodTranslatorTests
 
     #endregion
 
-    #region Min/Max Tests
-
-    [Test]
-    [TestCase(typeof(int))]
-    [TestCase(typeof(long))]
-    [TestCase(typeof(double))]
-    [TestCase(typeof(decimal))]
-    public void MathMaxMethodExistsForTypeTest(Type paramType)
-    {
-        var method = typeof(Math).GetMethod(nameof(Math.Max), [paramType, paramType]);
-        
-        Assert.That(method, Is.Not.Null);
-        Assert.That(method.Name, Is.EqualTo("Max"));
-    }
-
-    [Test]
-    [TestCase(typeof(int))]
-    [TestCase(typeof(long))]
-    [TestCase(typeof(double))]
-    [TestCase(typeof(decimal))]
-    public void MathMinMethodExistsForTypeTest(Type paramType)
-    {
-        var method = typeof(Math).GetMethod(nameof(Math.Min), [paramType, paramType]);
-        
-        Assert.That(method, Is.Not.Null);
-        Assert.That(method.Name, Is.EqualTo("Min"));
-    }
-
-    #endregion
-
     #region Sign Tests
 
     [Test]

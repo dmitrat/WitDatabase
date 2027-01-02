@@ -52,6 +52,7 @@ public static class WitDbServiceCollectionExtensions
             
             // Query generation
             .TryAdd<IQuerySqlGeneratorFactory, WitQuerySqlGeneratorFactory>()
+            .TryAdd<IRelationalSqlTranslatingExpressionVisitorFactory, WitSqlTranslatingExpressionVisitorFactory>()
             .TryAdd<IMethodCallTranslatorProvider, WitMethodCallTranslatorProvider>()
             .TryAdd<IMemberTranslatorProvider, WitMemberTranslatorProvider>()
             
