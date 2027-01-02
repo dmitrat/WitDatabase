@@ -1,4 +1,4 @@
-namespace OutWit.Database.Tests.Engine;
+namespace OutWit.Database.Tests;
 
 /// <summary>
 /// A rollback gives back the table as it was, and the indexes over it as well.

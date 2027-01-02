@@ -2,6 +2,81 @@
 
 ## Unreleased
 
+### An index, a join and a rollback answer as the rows do
+
+Found by a mutation study of the query engine and by asking the same question of a table with an index and of
+its copy without one. Wrong answers, all of them without an error.
+
+**Statements that did something else.**
+
+- **Two statements that differ only in a literal are two statements.** The plan cache compared them without
+  regard to case and to runs of blanks inside quotes: `INSERT INTO T VALUES ('HELLO')` after
+  `INSERT INTO T VALUES ('hello')` stored `hello` twice, and a `DELETE` repeated the one before it. Statements
+  with parameters were not touched by this.
+- **A condition on a key names a row or it does not.** `DELETE FROM T WHERE Id = 5.5` deleted row 5 and
+  `WHERE Id = 'abc'` deleted row 0; `UPDATE` and `SELECT` did the same, and so did `IN`. `Id IN (1, 1)` gave
+  the row twice and changed it twice.
+- **`UPDATE` and `DELETE` with a condition on every column of an index over several columns** failed with
+  "Object reference not set to an instance of an object".
+
+**Answers through an index.**
+
+- **`DECIMAL` and `GUID` columns sort as their values.** Their keys were text and raw bytes, so a range left rows
+  out, `MAX` was 999 where the table held 1200, and a `UNIQUE` column took 1.5 and 1.50 for two numbers. The
+  same held for 0.0 and -0.0 in `DOUBLE` and `FLOAT`.
+- **A range does not lose its end.** `Code <= 50` over a unique index left out 50, and so did `BETWEEN`.
+- **A value that the column cannot hold is compared and not converted.** `N < 5.5` left out 5, and a date column
+  compared with a time of day found nothing.
+- **An index over several columns has no entry for a row in which one of them is `NULL`**, and a range, `MIN` or
+  `MAX` over its first column did not notice. Such an index is used for a range only when its other columns
+  are `NOT NULL`. An equality on all its columns uses it as before.
+- **`MIN` and `MAX`** answered from a partial index for the whole table, and for `TIME`, `INTERVAL`,
+  `DATETIMEOFFSET` and the empty string they gave bytes or failed.
+- **`ALTER TABLE ... ALTER COLUMN ... TYPE` builds the indexes over the column anew.** They kept the keys of the
+  old type, and nothing was found through them. A change that would make two values of a unique index equal is
+  refused before anything is written.
+
+**What a rollback leaves.**
+
+- **The indexes return with the rows.** After a rolled-back `UPDATE` or `DELETE` the rows were not found through
+  any index, and after a rolled-back `INSERT` its value stayed taken. A `UNIQUE` column then accepted a
+  duplicate. The same for `TRUNCATE`, for an index created or dropped in the transaction, and for
+  `ROLLBACK TO SAVEPOINT`.
+- **A transaction begun by `await` covers its own `CREATE` and `DROP`.** After such a rollback a created table
+  stayed and a dropped one was lost, rows and all. Studio and EF Core begin their transactions so.
+- **`ROLLBACK TO SAVEPOINT` takes back a `CREATE`** and corrects `COUNT(*)` over several savepoints.
+
+**Values that are equal.**
+
+- **1, 1.0 and 1.00 are one value** for a join, `UNION`, `INTERSECT`, `EXCEPT` and `COUNT(DISTINCT)`, and equal
+  BLOBs are one for `DISTINCT` and `GROUP BY`. A join of text with a number, a date or a GUID finds what the
+  comparison finds.
+- **A `DATE` equals the `DATETIME` of its midnight.** An integer and a `DECIMAL` are compared exactly, also above
+  2^53. Two `ROWVERSION` values are equal only when they are: every one was equal to every other.
+
+**Window functions.**
+
+- **Rows that stand level in the `ORDER BY` share their frame** where the frame is a `RANGE`, which it is without a
+  frame clause: a running total gives both of them the same sum. `RANGE n PRECEDING` counts in values. It needs an
+  `ORDER BY` of one number, and anything else is refused, where it was carried out as `ROWS`.
+- **A frame that lies outside the partition is empty.** It held the first or the last row.
+- `RANK` and its like compare several `ORDER BY` columns as values. `PARTITION BY` keeps `NULL` apart from the empty
+  string and 1.5 together with 1.50. `SUM(DISTINCT x) OVER` takes a value once. `LAG` and `LEAD` read their
+  offset and default from the current row, and a negative offset looks the other way.
+
+**JSON.** `JSON_SET`, `JSON_INSERT`, `JSON_REPLACE` and `JSON_REMOVE` follow array elements (`$.tags[0]`), make
+everything a path leads through (`$.a.b.c`, where the value was lost), keep the case of a name and write numbers as
+they were. `$[0][1]`, `$."a.b"` and `$["a.b"]` are paths for every JSON function.
+
+**Before you update:**
+
+- **An index over a `DECIMAL`, `GUID`, `DOUBLE` or `FLOAT` column, or over an expression, is written anew once, when the
+  database is opened.** It takes as long as `CREATE INDEX` for each of them. Other indexes are not touched.
+- **A database whose indexes this version has written cannot be opened by 15.1.0 and before.** Keep a copy if you
+  may have to go back.
+- **A unique index in which an earlier version let two equal numbers in opens with both of them**, and refuses a
+  third. Find them with `GROUP BY ... HAVING COUNT(*) > 1`.
+
 ### Every part of a query takes part in its answer
 
 Several shapes of query gave a part of their rows and no error.

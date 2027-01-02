@@ -1,4 +1,4 @@
-namespace OutWit.Database.Tests.Engine;
+namespace OutWit.Database.Tests;
 
 /// <summary>
 /// UPDATE and DELETE touch the rows their condition holds for, and no others, whichever way they find

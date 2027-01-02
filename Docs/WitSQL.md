@@ -1061,6 +1061,14 @@ frame_start / frame_end:
   | UNBOUNDED FOLLOWING
 ```
 
+`ROWS` counts rows. `RANGE` counts in the values of the `ORDER BY`: `CURRENT ROW` takes in every row that stands
+level with the current one, and `n PRECEDING` the rows whose value is smaller by no more than `n`. `RANGE` with a
+number needs an `ORDER BY` of one numeric expression.
+
+Without a frame clause the frame is the whole partition, or, with an `ORDER BY`,
+`RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`. Write `ROWS` for a running total in which rows with the same
+`ORDER BY` value are to have different sums.
+
 ### 7.1 Ranking Functions
 
 | Function         | Description               |
@@ -2014,6 +2022,10 @@ ADD COLUMN SubTotal AS (Quantity * UnitPrice);
 | `JSON_VALID(str)`                 | Check if valid JSON            | `JSON_VALID('{"a":1}')` → `TRUE`      |
 | `JSON_ARRAY(values...)`           | Create JSON array              | `JSON_ARRAY(1, 2, 3)`                 |
 | `JSON_OBJECT(pairs...)`           | Create JSON object             | `JSON_OBJECT('a', 1, 'b', 2)`         |
+
+**Paths** begin with `$`, the whole document: `$.name`, `$.address.city`, `$.tags[0]`, `$[1][2]`, and `$."a.b"` or
+`$["a.b"]` for a name with a dot in it. Names are compared with their case. `JSON_SET` and `JSON_INSERT` make the
+objects that lead to a new value, and add an element at the end of an array and not further.
 
 **Examples:**
 

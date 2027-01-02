@@ -1,4 +1,4 @@
-namespace OutWit.Database.Tests.Engine;
+namespace OutWit.Database.Tests;
 
 /// <summary>
 /// Values that are equal are equal for a join, for DISTINCT, for the set operations and for GROUP BY,

@@ -1,6 +1,6 @@
 using OutWit.Database.Engine;
 
-namespace OutWit.Database.Tests.Engine;
+namespace OutWit.Database.Tests;
 
 /// <summary>
 /// An index makes a question faster and must never change its answer.

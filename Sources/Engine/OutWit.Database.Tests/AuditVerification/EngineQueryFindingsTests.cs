@@ -10,10 +10,10 @@ namespace OutWit.Database.Tests.AuditVerification;
 /// Every test asserts the <b>correct</b> behaviour, so a failing test confirms the finding it is
 /// named after and a passing one refutes it. Run 2026-07-27 against <c>main</c> at a668f73.
 ///
-/// Six of the seven findings are confirmed and carry <c>[Ignore]</c> with the behaviour that was
+/// Six of the seven findings were confirmed and carried <c>[Ignore]</c> with the behaviour that was
 /// actually observed - the convention this repository already uses for
-/// <c>WitSqlEnginePrecedenceTests</c>'s BETWEEN tests. Remove the attribute when the defect is
-/// fixed. The seventh is <b>latent</b>: the wrong code exists but no shipped path reaches it, so
+/// <c>WitSqlEnginePrecedenceTests</c>'s BETWEEN tests. The attribute goes when the defect is
+/// fixed, so the tests that run here are the findings that were. The seventh is <b>latent</b>: the wrong code exists but no shipped path reaches it, so
 /// its tests stay green and serve as the pins that would catch it becoming reachable.
 ///
 /// See Docs/NEXT-SESSION-PLAN.md workstream B.

@@ -1,4 +1,4 @@
-namespace OutWit.Database.Tests.Engine;
+namespace OutWit.Database.Tests;
 
 /// <summary>
 /// The functions that write JSON follow the same paths as those that read it.

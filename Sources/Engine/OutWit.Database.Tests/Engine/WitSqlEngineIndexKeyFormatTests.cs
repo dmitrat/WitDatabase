@@ -9,7 +9,7 @@ using OutWit.Database.Engine;
 using OutWit.Database.Parser;
 using OutWit.Database.Parser.Expressions;
 
-namespace OutWit.Database.Tests.Engine;
+namespace OutWit.Database.Tests;
 
 /// <summary>
 /// A database whose indexes were written by 15.1.0 or before opens, and its indexes are written anew.

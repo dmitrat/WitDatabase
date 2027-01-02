@@ -1726,6 +1726,48 @@ Write the limit into the query that reads from it, and the starting rows as one 
 
 ---
 
+## Found while asking with and without an index, 2027-01-02
+
+---
+
+## 30. Another session sees index entries that are not committed
+
+> **OPEN.** Read in the code 2027-01-02, not measured with two sessions.
+
+The secondary indexes are stores of their own and have no versions. A session writes an entry the moment it
+writes the row, and a rollback takes it back. Until then a second session that looks through the index finds
+what the index says now:
+
+- a row whose value the first session has changed or deleted is not found by its old value, although the change
+  is not committed;
+- a unique value the first session has given up can be taken by the second. If the first one rolls back, both
+  rows have it.
+
+A scan is right in every case, because it reads the rows, and they have versions.
+
+---
+
+## 31. Text with characters above U+FFFF sorts differently in an index
+
+> **OPEN.** Measured 2027-01-02.
+
+An index keeps text as UTF-8, where an emoji (U+1F600) comes after every character up to U+FFFF. A comparison
+without an index is made in UTF-16, where it comes before U+E000 to U+FFFF. A range with one of the two kinds as
+its bound and the other among the rows can therefore answer differently with an index. Equality is not
+affected, and neither is text without such characters.
+
+---
+
+## 32. A `BIGINT` primary key that is changed leaves the row under its old number
+
+> **OPEN.** Recorded by a test 2026-07-27 (`RowStaysReachableAfterItsAutoincrementKeyIsUpdatedTest`).
+
+A row of a table with a `BIGINT PRIMARY KEY` is stored under that number, and `UPDATE T SET Id = 100 WHERE Id = 1`
+changes the column and not the place. `WHERE Id = 100` finds nothing then, and `WHERE Id = 1` gives a row whose
+`Id` is 100. Delete the row and insert it with the new key instead.
+
+---
+
 ## Verifying a fix
 
 WitAnalytics is a ready-made regression harness: its stats test fixture runs the

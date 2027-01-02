@@ -1,4 +1,4 @@
-namespace OutWit.Database.Tests.Engine;
+namespace OutWit.Database.Tests;
 
 /// <summary>
 /// Window functions over rows that stand level, over frames that reach out of the partition, and over

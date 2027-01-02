@@ -664,12 +664,20 @@ public sealed class WitSqlEngineIndexAutoUpdateTests : WitSqlEngineTestsBase
         m_engine.Execute("INSERT INTO Users (Name, Email) VALUES ('Bob', 'bob@test.com')");
         m_engine.Execute("ROLLBACK");
 
-        // Assert - Bob should not be in index after rollback
-        // Note: Current implementation updates indexes directly, rollback only reverts data
-        // This test documents current behavior - full transactional index support would require more work
+        // Assert - Bob is neither in the table nor in the index
         var rows = m_engine.Query("SELECT * FROM Users");
         Assert.That(rows, Has.Count.EqualTo(1));
         Assert.That(rows[0]["Name"].AsString(), Is.EqualTo("Alice"));
+
+        Assert.That(IsInIndex("Bob"), Is.False);
+        Assert.That(IsInIndex("Alice"), Is.True);
+
+        bool IsInIndex(string name)
+        {
+            using var iterator = m_engine.CreateIndexSeek("Users", "idx_users_name", [WitSqlValue.FromText(name)]);
+            iterator.Open();
+            return iterator.MoveNext();
+        }
     }
 
     #endregion
