@@ -573,6 +573,19 @@ A `*` stands for the columns it names — so `SELECT *, Amount * 2 FROM Orders` 
 and the computed one, and `SELECT * FROM Orders GROUP BY Id, Status, Amount` returns the grouped rows
 in full.
 
+#### What a name in `ORDER BY` stands for
+
+A bare name is a column of the **result** first, by the name that `AS` gives it or by its own, and a column of the
+tables after that, as in PostgreSQL, SQL Server and SQLite. Inside an expression, and with a table before it, it is a
+column of the tables:
+
+```sql
+SELECT Price * Quantity AS Total FROM Items ORDER BY Total;      -- by the result
+SELECT Upper(Name) AS Name FROM Users ORDER BY Name;             -- by the result, in capitals
+SELECT Upper(Name) AS Name FROM Users ORDER BY Users.Name;       -- by the column of the table
+SELECT Name FROM Users ORDER BY Age;                             -- by what is not given back
+```
+
 #### `ORDER BY <position>`
 
 An integer in `ORDER BY` is a 1-based **output column position**, as it is in PostgreSQL, SQL Server

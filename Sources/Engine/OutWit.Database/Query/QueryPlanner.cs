@@ -435,6 +435,7 @@ public sealed partial class QueryPlanner
         bool canUseStreaming =
             (select.GroupByClause == null || select.GroupByClause.Count == 0) &&
             select.HavingClause == null &&
+            CarryAggregates(selectList, orderByClause).Count == selectList.Count &&
             IteratorStreamingAggregate.CanUseStreamingAggregation(selectList);
 
         if (canUseStreaming)
@@ -457,6 +458,8 @@ public sealed partial class QueryPlanner
             var groupedSelectList = orderByClause is { Count: > 0 } || select.HavingClause != null
                 ? BuildGroupedSelectList(selectList, select.GroupByClause)
                 : selectList;
+
+            groupedSelectList = CarryAggregates(groupedSelectList, orderByClause);
 
             var carriesGroupingKeys = groupedSelectList.Count > selectList.Count;
 
@@ -515,12 +518,17 @@ public sealed partial class QueryPlanner
             // Note: Window functions have their own ORDER BY in OVER clause
             
             // Window function iterator processes all rows and computes window values
-            iterator = new IteratorWindow(iterator, select.SelectList, m_context);
+            // What the ORDER BY takes from the tables and the query does not give back rides along.
+            var (windowed, ordering) = CarrySources(select.SelectList, orderByClause);
+            iterator = new IteratorWindow(iterator, windowed, m_context);
             
             // ORDER BY - apply after window functions for final ordering. IteratorWindow's schema is
             // the select list, so the row here already IS the output and no select list is passed:
             // an ORDER BY position counts columns of it.
-            iterator = ApplyOrderByClause(iterator, orderByClause);
+            iterator = ApplyOrderByClause(iterator, ordering);
+
+            if (windowed.Count > select.SelectList.Count)
+                iterator = new IteratorHideGroupingKeys(iterator, select.SelectList.Count);
 
             // DISTINCT - after window processing, and BEFORE the limit: SQL evaluates DISTINCT
             // first, so limiting ahead of it truncates the rows the duplicates are drawn from and
