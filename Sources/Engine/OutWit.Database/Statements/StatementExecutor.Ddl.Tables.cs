@@ -71,6 +71,8 @@ public sealed partial class StatementExecutor
             NamedConstraints = namedConstraints.Count > 0 ? namedConstraints : null
         };
 
+        CheckNewTable(metadata);
+
         m_context.Database.CreateTable(metadata);
 
         CreateUniqueConstraintIndexes(metadata);
@@ -441,6 +443,9 @@ public sealed partial class StatementExecutor
 
     private void ExecuteAlterColumn(string tableName, AlterActionAlterColumn action)
     {
+        if (m_context.Database.GetTable(tableName) is { } table)
+            RequireColumn(table, action.ColumnName);
+
         // Handle TYPE change
         if (action.NewType != null)
         {
@@ -533,7 +538,15 @@ public sealed partial class StatementExecutor
                 "Adding PRIMARY KEY constraint to existing table is not supported");
         }
 
-        m_context.Database.AddConstraint(tableName, BuildNamedConstraint(constraint, constraintName));
+        var definition = BuildNamedConstraint(constraint, constraintName);
+
+        if (m_context.Database.GetTable(tableName) is { } table)
+        {
+            foreach (var columnName in definition.Columns ?? [])
+                RequireColumn(table, columnName);
+        }
+
+        m_context.Database.AddConstraint(tableName, definition);
     }
 
     #endregion

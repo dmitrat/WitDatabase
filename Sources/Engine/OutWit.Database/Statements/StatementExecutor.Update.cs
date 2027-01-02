@@ -25,21 +25,7 @@ public sealed partial class StatementExecutor
         var table = m_context.Database.GetTable(update.TableName)
             ?? throw new InvalidOperationException($"Table '{update.TableName}' not found");
 
-        // Validate that we're not trying to UPDATE computed columns or ROWVERSION directly
-        foreach (var setClause in update.SetClauses)
-        {
-            var col = table.GetColumn(setClause.ColumnName);
-            if (col != null && col.IsComputed)
-            {
-                throw new InvalidOperationException(
-                    $"Cannot UPDATE computed column '{setClause.ColumnName}'");
-            }
-            if (col != null && col.Type == WitDataType.RowVersion)
-            {
-                throw new InvalidOperationException(
-                    $"Cannot UPDATE ROWVERSION column '{setClause.ColumnName}'");
-            }
-        }
+        CheckAssignments(table, update.SetClauses);
 
         // Try fast path for simple PK-based UPDATE (no FROM clause, no triggers, simple WHERE)
         if (TryExecuteUpdateFastPath(update, table, out var fastResult))

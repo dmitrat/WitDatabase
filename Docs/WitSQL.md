@@ -634,7 +634,15 @@ INSERT INTO table_name [(column_list)]
 INSERT INTO table_name [(column_list)]
     select_statement
     [RETURNING select_list];
+
+INSERT INTO table_name DEFAULT VALUES
+    [RETURNING select_list];
 ```
+
+With a column list a row gives exactly one value for each column it names. Without one the values go to the columns
+in their order, computed columns and `ROWVERSION` left out; they may end early, and the columns after them get their
+defaults. A column the table does not have, one that is named twice, and a value without a column are refused, before
+the first row is written. In 15.1.0 and before they were passed over.
 
 **Examples:**
 
@@ -673,6 +681,8 @@ SET column_name = expression [, column_name = expression ...]
 [WHERE condition]
 [RETURNING select_list];
 ```
+
+A column the table does not have is refused, whether or not a row matches. In 15.1.0 and before it was passed over.
 
 **Examples:**
 
@@ -1877,6 +1887,12 @@ WHEN MATCHED THEN
 WHEN NOT MATCHED THEN
     INSERT (columns) VALUES (source.columns);
 ```
+
+`WHEN MATCHED THEN DELETE` deletes the row instead.
+
+What a `MERGE` or a `DO UPDATE` writes is written by the rules of the plain statement: the triggers of that `INSERT`,
+`UPDATE` or `DELETE` fire, the foreign keys that refer to the row are asked, and a changed row gets a new
+`ROWVERSION`.
 
 **Examples:**
 

@@ -22,6 +22,15 @@ public sealed partial class StatementExecutor
         var table = m_context.Database.GetTable(insert.TableName)
             ?? throw new InvalidOperationException($"Table '{insert.TableName}' not found");
 
+        CheckInsertColumns(table, insert.ColumnNames);
+        CheckAssignments(table, insert.OnConflict?.UpdateClauses);
+
+        foreach (var conflictColumn in insert.OnConflict?.ConflictColumns ?? [])
+            RequireColumn(table, conflictColumn);
+
+        foreach (var valueRow in insert.Values ?? [])
+            CheckInsertCount(table, insert.ColumnNames, valueRow.Count);
+
         int rowsAffected = 0;
         long lastRowId = 0;
         List<WitSqlRow>? returningRows = null;
@@ -128,6 +137,8 @@ public sealed partial class StatementExecutor
 
         try
         {
+            CheckInsertCount(table, insert.ColumnNames, iterator.Schema.Count);
+
             while (iterator.MoveNext())
             {
                 var (row, rowId, generatedKeys) = BuildNewRow(
@@ -430,6 +441,8 @@ public sealed partial class StatementExecutor
             }
         }
 
+        RenewRowVersions(table, newValues, columnNames);
+
         var updatedRow = new WitSqlRow(newValues, columnNames);
 
         // DO UPDATE is an update, and its triggers are an UPDATE's triggers - known issue 13, fixed
@@ -459,6 +472,7 @@ public sealed partial class StatementExecutor
         ValidateConstraints(table, updatedRow, table.Name, rowId);
 
         // Perform update
+        HandleReferentialUpdate(table.Name, existingRow, updatedRow);
         m_context.Database.UpdateRow(table.Name, rowId, updatedRow);
 
         WitSqlRow? afterRow = updatedRow;

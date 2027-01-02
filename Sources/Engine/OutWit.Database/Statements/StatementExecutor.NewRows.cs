@@ -31,10 +31,7 @@ public sealed partial class StatementExecutor
     /// The row, its row ID where the key gives one, and the key columns whose value was generated: a
     /// number nobody has had before needs no search for an equal one.
     /// </returns>
-    /// <exception cref="InvalidOperationException">
-    /// Thrown when a value is given for a column that makes its own, or none is there for one that is
-    /// NOT NULL.
-    /// </exception>
+    /// <exception cref="InvalidOperationException">Thrown when a NOT NULL column has no value.</exception>
     private (WitSqlRow Row, long RowId, HashSet<string> GeneratedKeys) BuildNewRow(
         DefinitionTable table,
         IReadOnlyList<string>? columnNames,
@@ -94,22 +91,8 @@ public sealed partial class StatementExecutor
         IReadOnlyList<WitSqlValue> given,
         WitSqlValue[] values)
     {
-        for (int i = 0; i < columnNames.Count && i < given.Count; i++)
-        {
-            var index = table.GetOrdinal(columnNames[i]);
-            if (index < 0)
-                continue;
-
-            var column = table.Columns[index];
-
-            if (column.IsComputed)
-                throw new InvalidOperationException($"Cannot INSERT into computed column '{column.Name}'");
-
-            if (column.Type == WitDataType.RowVersion)
-                throw new InvalidOperationException($"Cannot INSERT into ROWVERSION column '{column.Name}'");
-
-            values[index] = given[i];
-        }
+        for (int i = 0; i < columnNames.Count; i++)
+            values[table.GetOrdinal(columnNames[i])] = given[i];
     }
 
     private static void AssignInOrder(DefinitionTable table, IReadOnlyList<WitSqlValue> given, WitSqlValue[] values)

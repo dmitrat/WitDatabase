@@ -43,6 +43,17 @@ public sealed partial class StatementExecutor
         var targetTable = m_context.Database.GetTable(merge.TargetTable)
             ?? throw new InvalidOperationException($"Target table '{merge.TargetTable}' not found");
 
+        foreach (var whenClause in merge.WhenClauses)
+        {
+            CheckAssignments(targetTable, whenClause.SetClauses);
+
+            if (whenClause.ActionType != MergeActionType.Insert)
+                continue;
+
+            CheckInsertColumns(targetTable, whenClause.InsertColumns);
+            CheckInsertCount(targetTable, whenClause.InsertColumns, whenClause.InsertValues?.Count ?? 0);
+        }
+
         // Build source iterator
         IResultIterator sourceIterator;
         if (merge.SourceSelect != null)
@@ -101,7 +112,7 @@ public sealed partial class StatementExecutor
 
                     // Execute the action
                     var executed = ExecuteMergeAction(
-                        merge.TargetTable, targetTable, whenClause,
+                        targetTable, whenClause,
                         matchedRowId, matchedTargetRow, sourceRow,
                         evaluator, targetAlias, sourceAlias);
 
@@ -127,7 +138,6 @@ public sealed partial class StatementExecutor
     /// </summary>
     /// <returns>True if an action was executed.</returns>
     private bool ExecuteMergeAction(
-        string tableName,
         DefinitionTable targetTable,
         ClauseMergeWhen whenClause,
         long? matchedRowId,
@@ -151,7 +161,7 @@ public sealed partial class StatementExecutor
             case MergeActionType.Delete:
                 if (matchedRowId != null)
                 {
-                    m_context.Database.DeleteRow(tableName, matchedRowId.Value);
+                    ExecuteMergeDelete(targetTable, matchedRowId.Value, matchedTargetRow!.Value);
                     return true;
                 }
                 break;
@@ -293,6 +303,8 @@ public sealed partial class StatementExecutor
         // Recalculate STORED computed columns
         RecalculateStoredComputedColumns(targetTable, newValues, columnNames, evaluator);
 
+        RenewRowVersions(targetTable, newValues, columnNames);
+
         var updatedRow = new WitSqlRow(newValues, columnNames);
 
         // The columns this MERGE names, for UPDATE OF. The matched half of a MERGE is an update and
@@ -324,6 +336,7 @@ public sealed partial class StatementExecutor
         ValidateConstraints(targetTable, updatedRow, targetTable.Name, rowId);
 
         // Perform update
+        HandleReferentialUpdate(targetTable.Name, targetRow, updatedRow);
         m_context.Database.UpdateRow(targetTable.Name, rowId, updatedRow);
 
         WitSqlRow? afterRow = updatedRow;
@@ -332,7 +345,40 @@ public sealed partial class StatementExecutor
     }
 
     /// <summary>
-    /// Executes the INSERT action for a MERGE statement.
+    /// Gives a row that is being changed a new value in each of its ROWVERSION columns.
+    /// </summary>
+    private void RenewRowVersions(DefinitionTable table, WitSqlValue[] values, string[] columnNames)
+    {
+        foreach (var column in table.Columns.Where(column => column.Type == WitDataType.RowVersion))
+        {
+            var index = Array.FindIndex(columnNames, name => name.Equals(column.Name, StringComparison.OrdinalIgnoreCase));
+            if (index >= 0)
+                values[index] = WitSqlValue.FromRowVersion(m_context.Database.GetNextRowVersion(table.Name));
+        }
+    }
+
+    /// <summary>
+    /// Executes the DELETE action for a MERGE statement: a delete like any other, with its triggers and
+    /// with what the foreign keys that refer to the row ask for.
+    /// </summary>
+    private void ExecuteMergeDelete(DefinitionTable targetTable, long rowId, WitSqlRow targetRow)
+    {
+        WitSqlRow? noRow = null;
+
+        if (!FireTriggers(targetTable.Name, TriggerEvent.Delete, TriggerTime.Before, targetRow, ref noRow, null))
+            return;
+
+        if (FireInsteadOfTrigger(targetTable.Name, TriggerEvent.Delete, targetRow, ref noRow, null))
+            return;
+
+        HandleCascadingActions(targetTable.Name, targetRow, isDelete: true);
+        m_context.Database.DeleteRow(targetTable.Name, rowId);
+
+        FireTriggers(targetTable.Name, TriggerEvent.Delete, TriggerTime.After, targetRow, ref noRow, null);
+    }
+
+    /// <summary>
+    /// Executes the INSERT action for a MERGE statement, as an insert like any other.
     /// </summary>
     private void ExecuteMergeInsert(
         DefinitionTable targetTable,
@@ -350,9 +396,22 @@ public sealed partial class StatementExecutor
 
         var (row, _, generatedKeys) = BuildNewRow(targetTable, whenClause.InsertColumns, given, evaluator);
 
+        WitSqlRow? beforeRow = row;
+        if (!FireTriggers(targetTable.Name, TriggerEvent.Insert, TriggerTime.Before, null, ref beforeRow, null))
+            return;
+
+        row = beforeRow!.Value;
+
+        WitSqlRow? insteadOfRow = row;
+        if (FireInsteadOfTrigger(targetTable.Name, TriggerEvent.Insert, null, ref insteadOfRow, null))
+            return;
+
         row = CoerceDeclaredScale(targetTable, row);
         ValidateConstraintsWithAutoGen(targetTable, row, targetTable.Name, generatedKeys);
         m_context.Database.InsertRow(targetTable.Name, row);
+
+        WitSqlRow? afterRow = row;
+        FireTriggers(targetTable.Name, TriggerEvent.Insert, TriggerTime.After, null, ref afterRow, null);
     }
 
     /// <summary>

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### A name that is not there is refused, and a MERGE keeps the rules
+
+- **A statement that names a column the table does not have is refused.** `UPDATE T SET Nmae = 'x'` changed nothing
+  and reported the rows it had changed, and `INSERT INTO T (Id, Nmae) VALUES (1, 'x')` stored the row without the
+  value. The same in `DO UPDATE SET`, in `ON CONFLICT (...)` and in both halves of a `MERGE`. It is asked before the
+  first row, so a statement that finds none is refused as well.
+- **A statement gives as many values as it names columns.** A value too many was dropped, and a missing one became
+  the default or `NULL`. Without a column list the values may still end early, and the columns after them get their
+  defaults; more values than the table has columns are refused. This holds for `VALUES`, for a `SELECT` and for
+  `MERGE`. A column named twice in an `INSERT` is refused.
+- **`CREATE TABLE`, `CREATE INDEX`, `ADD CONSTRAINT`, `ALTER COLUMN ... SET DEFAULT` and a trigger's `UPDATE OF` name
+  columns that are there**, and a table has no two columns of one name. `PRIMARY KEY (Nmae)` gave a table without a key, and `CREATE INDEX ix ON T (Nmae)` an index of nothing.
+- **`MERGE ... THEN DELETE` asks the foreign keys that refer to the row.** It deleted it and left them pointing at
+  nothing. A `MERGE` or a `DO UPDATE` that changes a key does what `ON UPDATE` says, as an `UPDATE` does.
+- **The inserts and deletes of a `MERGE` fire their triggers.** Only its updates did.
+- **`MERGE` and `DO UPDATE` give the row they change a new `ROWVERSION`.** A program that compares the version did
+  not see the change.
+
+**Before you update:** a statement with such a mistake used to be carried out in part and now fails, also inside a
+trigger or a procedure that is stored in the database.
+
 ### A statement is whole inside a transaction, and a primary key holds no NULL
 
 - **A statement that fails inside a transaction leaves none of its rows.** An `INSERT` of three rows that failed
