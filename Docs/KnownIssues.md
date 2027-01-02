@@ -1704,7 +1704,7 @@ asynchronous path for its writes; indexes need an asynchronous interface.
 
 ## 29. A recursive `WITH` takes two arms and ignores its own `LIMIT`
 
-> **FIXED after 15.1.0.** Every query of the definition is read, and its `ORDER BY`, `LIMIT` and `OFFSET`; see
+> **FIXED in 16.0.0.** Every query of the definition is read, and its `ORDER BY`, `LIMIT` and `OFFSET`; see
 > `WitSqlEngineCteScopeTests`. What follows is how it was. Measured 2027-01-01.
 
 ```sql

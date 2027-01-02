@@ -1,6 +1,67 @@
 ﻿# Changelog
 
-## Unreleased
+## 16.0.0
+
+**Statements that changed the wrong rows or answered wrongly, and gave no error.** They were found by a mutation
+study of the engine and by asking SQLite the same random questions. **Update if a database of yours is changed by
+any SQL you wrote yourself.** What each of them did, and what stands there now, is in the sections below.
+
+### The gravest of them, in 15.1.0 and before
+
+- `DELETE FROM A WHERE EXISTS (SELECT 1 FROM B WHERE B.Id = A.Id)` **emptied the table**, and an `UPDATE` with such a
+  subquery gave every row the same value.
+- `SELECT *` over a join gave the values of other columns.
+- `JSON_SET(Doc, '$.b', NULL)` erased the whole document.
+- `DROP CONSTRAINT` of a `UNIQUE` took the other unique indexes over the same columns with it.
+- `INSERT INTO T VALUES ('HELLO')` after `INSERT INTO T VALUES ('hello')` stored `hello` twice: the plan cache did not
+  tell the two texts apart.
+- After a rolled-back change the rows were not found through an index, and a `UNIQUE` column took duplicates.
+- An `INSERT` of several rows that failed inside a transaction kept the rows before the failure.
+- With Entity Framework Core, `Math.Min(x.A, x.B)` in a query answered one row instead of all.
+
+### Why the major version
+
+**The file goes one way.** When this version opens a database it writes the indexes over `DECIMAL`, `GUID`, `DOUBLE` and
+`FLOAT` columns and over expressions anew, once. A database that holds such an index, or any index made by this
+version, **cannot be opened by 15.1.0 and before, nor by WitDatabase Studio 3.1.2 and before**. Keep a copy if you may
+have to go back.
+
+### Before you update
+
+**What is refused now and was passed over before:**
+
+- a column that the table does not have, and a wrong number of values, also in the triggers and procedures that a
+  database holds and for an Entity Framework model that is ahead of its database;
+- a function that is not there, and a wrong number of arguments;
+- `NULL` in a primary key, in tables created from now on, and with it an `INSERT` that leaves out a key which is not
+  generated, such as `Id INT PRIMARY KEY`. Write `AUTOINCREMENT` if the numbers are to come by themselves; there `NULL`
+  is the next number;
+- a bare column in a `HAVING` without `GROUP BY`.
+
+**What answers differently without an error:**
+
+- a cascading delete fires the `DELETE` triggers of the rows it takes;
+- `ORDER BY Name` is the column of the result first, and then that of the table;
+- a statement does not see the rows it writes itself;
+- `10.5 % 3` is 1.5, and a quotient of two integers is a `DOUBLE` column where it was said to be an integer;
+- many result columns have the type of their values, where they were said to be text;
+- a name that is not there is an `IndexOutOfRangeException` of the reader, where it was an `ArgumentException`.
+
+**What an earlier version may have left in a database.** Nothing mends these by itself. Look
+
+- at tables that were changed by an `UPDATE` or a `DELETE` with a subquery about its own row;
+- at rows stored by `INSERT INTO ... SELECT *` over a join;
+- for documents that are `NULL` after a `JSON_SET`, `JSON_INSERT` or `JSON_REPLACE`;
+- for unique indexes that went with another one, and for duplicates in their columns;
+- for duplicates in any unique column: `GROUP BY ... HAVING COUNT(*) > 1`;
+- for foreign keys and triggers that still say the old name of a table or a column that was renamed.
+
+### Speed
+
+That of 15.1.0 within a few hundredths for inserts, scans, `GROUP BY` and joins, measured on one machine with Release
+builds of both. A cascading delete takes two thirds of the time. A statement with `EXISTS` and one with window
+functions take a fifth longer, a query by primary key too, an `UPDATE` of an indexed column three tenths, and a short
+recursive `WITH` half as long again.
 
 ### Functions do what the documentation says, or refuse
 
@@ -337,9 +398,6 @@ Others failed though nothing was wrong with them.
   differently for such a column**, and a `DataTable` is filled with 42 where it was filled with "42".
 - **A recursive `WITH` may start from `VALUES`.**
 - **A sort that fails says why:** "ORDER BY: Column 'X' not found".
-
-Not changed, and written down in `Docs/KnownIssues.md`, entry 29: a recursive `WITH` takes no more than two
-arms and ignores a `LIMIT` of its own.
 
 ### A query is placed where it begins, and a `WITH` before brackets is kept
 
