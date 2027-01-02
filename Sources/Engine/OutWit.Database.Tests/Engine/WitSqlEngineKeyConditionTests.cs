@@ -48,6 +48,28 @@ public sealed class WitSqlEngineKeyConditionTests : WitSqlEngineTestsBase
         Assert.That(Long("SELECT COUNT(*) FROM Numbers"), Is.EqualTo(100));
     }
 
+    [TestCase("Id = 5.5", "")]
+    [TestCase("Id = 'abc'", "")]
+    [TestCase("Id IN (1, 1)", "1")]
+    [TestCase("Id IN (1.5, 2, 'x', NULL)", "2")]
+    [TestCase("Id IN ('3', 4.0)", "3 4")]
+    public void AListOfKeysNamesEachRowOnceTest(string condition, string expected)
+    {
+        FillNumbers("BIGINT PRIMARY KEY");
+
+        string Ids(string sql) => string.Join(" ", m_engine.Query(sql).Select(row => row[0].AsString()));
+
+        Assert.That(Ids($"SELECT Id FROM Numbers WHERE {condition}"), Is.EqualTo(expected), "SELECT");
+
+        m_engine.Execute($"UPDATE Numbers SET N = N + 1000 WHERE {condition}");
+        Assert.That(Ids("SELECT Id FROM Numbers WHERE N >= 1000 ORDER BY Id"), Is.EqualTo(expected), "UPDATE");
+        Assert.That(Long("SELECT COUNT(*) FROM Numbers WHERE N >= 2000"), Is.Zero, "UPDATE, once");
+
+        m_engine.Execute($"DELETE FROM Numbers WHERE {condition}");
+        Assert.That(Long("SELECT COUNT(*) FROM Numbers"),
+            Is.EqualTo(101 - expected.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length), "DELETE");
+    }
+
     [Test]
     public void AConditionOnEveryColumnOfAnIndexIsAnsweredTest()
     {

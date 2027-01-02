@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
 using MemoryPack;
+using OutWit.Common.Utils;
 using OutWit.Database.Core.Builder;
 using OutWit.Database.Definitions;
 using OutWit.Database.Engine;

@@ -93,7 +93,9 @@ public sealed partial class StatementExecutor
         }
 
         // Get row directly by ID
-        long rowId = pkValue.AsInt64();
+        if (!TryReadRowId(pkValue, out var rowId))
+            return false;
+
         var row = m_context.Database.GetRowById(tableSource.TableName, rowId);
 
         if (row == null)
@@ -154,22 +156,8 @@ public sealed partial class StatementExecutor
         var evaluator = new ExpressionEvaluator(m_context);
         var dummyRow = new WitSqlRow([], []);
 
-        var pkValues = new List<long>();
-        foreach (var valueExpr in pkInCondition.Value.ValueExpressions)
-        {
-            try
-            {
-                var pkValue = evaluator.Evaluate(valueExpr, dummyRow);
-                if (!pkValue.IsNull)
-                {
-                    pkValues.Add(pkValue.AsInt64());
-                }
-            }
-            catch
-            {
-                return false; // Expression evaluation failed
-            }
-        }
+        if (!TryReadRowIds(pkInCondition.Value.ValueExpressions, evaluator, out var pkValues))
+            return false;
 
         if (pkValues.Count == 0)
         {
