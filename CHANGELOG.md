@@ -18,6 +18,18 @@
 **If you stored the result of a `SELECT *` over a join** with `INSERT INTO ... SELECT`, look at those rows:
 they hold what the query answered.
 
+### `ORDER BY` knows the names of the result
+
+- **`ORDER BY` may name what `AS` calls a column**, as in `SELECT Price * Quantity AS Total FROM Items ORDER BY Total`.
+  It was "not found" in every query without `GROUP BY` or window functions.
+- **A bare name is a column of the result first**, as in PostgreSQL, SQL Server and SQLite. `SELECT b.N FROM T a JOIN T b
+  ON ... ORDER BY N` was sorted by the `N` of `a`, and `SELECT Upper(Name) AS Name ... ORDER BY Name` by the column of the
+  table. **If you meant the column of the table, write the table before it.** Entity Framework always does.
+- **A query with window functions is sorted by a column that it does not give back**, and a grouped one by an aggregate
+  that it does not give back. Both were refused.
+- **An expression in `ORDER BY` is evaluated once for a row**, not at every comparison: a subquery there costs less, and
+  `RANDOM()` sorts. A name that is not there is refused for a result of one row too.
+
 ### A new name reaches everything that says the old one
 
 - **`ALTER TABLE ... RENAME TO` keeps the triggers and the foreign keys.** The triggers of a renamed table did not fire

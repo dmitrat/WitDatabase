@@ -435,6 +435,7 @@ public sealed partial class QueryPlanner
         bool canUseStreaming =
             (select.GroupByClause == null || select.GroupByClause.Count == 0) &&
             select.HavingClause == null &&
+            CarryAggregates(selectList, orderByClause).Count == selectList.Count &&
             IteratorStreamingAggregate.CanUseStreamingAggregation(selectList);
 
         if (canUseStreaming)
@@ -457,6 +458,8 @@ public sealed partial class QueryPlanner
             var groupedSelectList = orderByClause is { Count: > 0 } || select.HavingClause != null
                 ? BuildGroupedSelectList(selectList, select.GroupByClause)
                 : selectList;
+
+            groupedSelectList = CarryAggregates(groupedSelectList, orderByClause);
 
             var carriesGroupingKeys = groupedSelectList.Count > selectList.Count;
 
@@ -515,13 +518,19 @@ public sealed partial class QueryPlanner
             // Note: Window functions have their own ORDER BY in OVER clause
             
             // Window function iterator processes all rows and computes window values
-            // A star becomes its columns first, or it would be one item without an expression: a NULL
-            iterator = new IteratorWindow(iterator, ExpandStars(select.SelectList, iterator.Schema), m_context);
+            // A star becomes its columns first, or it would be one item without an expression: a NULL.
+            // What the ORDER BY takes from the tables and the query does not give back rides along.
+            var selectList = ExpandStars(select.SelectList, iterator.Schema);
+            var (windowed, ordering) = CarrySources(selectList, orderByClause);
+            iterator = new IteratorWindow(iterator, windowed, m_context);
             
             // ORDER BY - apply after window functions for final ordering. IteratorWindow's schema is
             // the select list, so the row here already IS the output and no select list is passed:
             // an ORDER BY position counts columns of it.
-            iterator = ApplyOrderByClause(iterator, orderByClause);
+            iterator = ApplyOrderByClause(iterator, ordering);
+
+            if (windowed.Count > selectList.Count)
+                iterator = new IteratorHideGroupingKeys(iterator, selectList.Count);
 
             // DISTINCT - after window processing, and BEFORE the limit: SQL evaluates DISTINCT
             // first, so limiting ahead of it truncates the rows the duplicates are drawn from and

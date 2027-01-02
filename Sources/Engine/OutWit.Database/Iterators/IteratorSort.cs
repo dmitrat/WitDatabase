@@ -4,6 +4,7 @@ using OutWit.Database.Interfaces;
 using OutWit.Database.Parser.Schema.Clauses;
 using OutWit.Database.Parser.Schema.Types;
 using OutWit.Database.Sql;
+using OutWit.Database.Values;
 
 namespace OutWit.Database.Iterators;
 
@@ -43,12 +44,13 @@ public sealed class IteratorSort : IteratorBase
 
     #region Functions
 
-    private int CompareRows(WitSqlRow a, WitSqlRow b)
+    private int CompareKeys(WitSqlValue[] a, WitSqlValue[] b)
     {
-        foreach (var order in m_orderBy)
+        for (var i = 0; i < m_orderBy.Count; i++)
         {
-            var valA = m_evaluator.Evaluate(order.Expression, a);
-            var valB = m_evaluator.Evaluate(order.Expression, b);
+            var order = m_orderBy[i];
+            var valA = a[i];
+            var valB = b[i];
 
             // NULLS FIRST/LAST is independent of ASC/DESC, so it is resolved before the direction is
             // applied and is never flipped by it.
@@ -69,22 +71,22 @@ public sealed class IteratorSort : IteratorBase
     }
 
     /// <summary>
-    /// Sorts the rows, and says what went wrong in the words of what went wrong.
+    /// What a row is sorted by, each expression evaluated once.
     /// </summary>
     /// <remarks>
-    /// <see cref="List{T}.Sort(Comparison{T})"/> wraps whatever a comparison throws in a sentence about
-    /// two elements of an array. The reason, such as a column that is not there, is one level in, where
-    /// nobody sees it.
+    /// An expression may be a subquery, or give something else every time it is asked, such as
+    /// <c>RANDOM()</c>. Evaluating here also refuses a column that is not there when there is one row, or
+    /// none to compare it with.
     /// </remarks>
-    private void Sort(List<WitSqlRow> rows)
+    private WitSqlValue[] KeysOf(WitSqlRow row)
     {
         try
         {
-            rows.Sort(CompareRows);
+            return m_orderBy.Select(order => m_evaluator.Evaluate(order.Expression, row)).ToArray();
         }
-        catch (InvalidOperationException e) when (e.InnerException is { } reason)
+        catch (Exception e) when (e is KeyNotFoundException or InvalidOperationException)
         {
-            throw new InvalidOperationException($"ORDER BY: {reason.Message}", reason);
+            throw new InvalidOperationException($"ORDER BY: {e.Message}", e);
         }
     }
 
@@ -98,14 +100,14 @@ public sealed class IteratorSort : IteratorBase
         base.Open();
         m_source.Open();
 
-        var rows = new List<WitSqlRow>();
+        var rows = new List<(WitSqlRow Row, WitSqlValue[] Keys)>();
         while (m_source.MoveNext())
         {
-            rows.Add(m_source.Current);
+            rows.Add((m_source.Current, KeysOf(m_source.Current)));
         }
 
-        Sort(rows);
-        m_sortedRows = rows;
+        rows.Sort((a, b) => CompareKeys(a.Keys, b.Keys));
+        m_sortedRows = rows.ConvertAll(row => row.Row);
         m_position = -1;
     }
 

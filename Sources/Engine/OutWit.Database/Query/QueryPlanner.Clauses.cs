@@ -86,8 +86,7 @@ public sealed partial class QueryPlanner
         var resolved = selectList == null
             ? ResolveOrdinalPositions(orderByClause, position =>
                 ResolveAgainstProjectedRow(position, iterator.Schema.Count))
-            : ResolveOrdinalPositions(orderByClause, position =>
-                ResolveAgainstSelectList(position, selectList, iterator.Schema));
+            : ResolveAgainstOutput(orderByClause, selectList, iterator.Schema);
 
         return new IteratorSort(iterator, resolved, m_context);
     }

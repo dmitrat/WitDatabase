@@ -115,8 +115,10 @@ public class SchemaEvolutionRegressionTests
         using (var context = CreateContext())
         {
             context.GetService<IMigrator>().Migrate(InitialCreateId);
-            context.Sites.Add(new EvolveSite { Id = 1, Name = "before-alter" });
-            context.SaveChanges();
+
+            // By hand: the model has a column that the table does not have yet, and an INSERT that names
+            // it is refused
+            context.Database.ExecuteSqlRaw("INSERT INTO Sites (Id, Name) VALUES (1, 'before-alter')");
         }
 
         using (var context = CreateContext())

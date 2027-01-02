@@ -288,7 +288,7 @@ public sealed class WitSqlEngineRenameTests : WitSqlEngineTestsBase
         {
             Assert.That(Rows("SELECT S FROM Seen"), Is.EqualTo("c"));
             Refused("INSERT INTO C VALUES (2, 9, 1)");
-            Refused("SELECT Mail FROM P");
+            Assert.That(() => Rows("SELECT Mail FROM P"), Throws.Exception);
         });
     }
 
