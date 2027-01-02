@@ -405,6 +405,10 @@ public class ConnectionViewModel : ViewModelBase<ApplicationViewModel>
                 Logger.LogWarning("Refused a database in the pre-preamble encryption format: {FilePath}",
                     ConnectionInfo.FilePath);
             }
+            else if (ApplicationVm.OpeningWasDeclined)
+            {
+                ErrorMessage = Localization["Dialog.Open.LeftAsItIs"];
+            }
             else
             {
                 ErrorMessage = Localization["Dialog.Open.ConnectFailed"];

@@ -46,6 +46,9 @@ public partial class DestructiveActionDialog : Window
 
         dialog.SqlText.Text = action.Sql ?? string.Empty;
 
+        if (action.Proceed != null)
+            dialog.ProceedButton.Content = action.Proceed;
+
         // A hidden control does not collapse its row: bind the row's own visibility, or the dialog
         // reserves 180 px for a box nobody can see. Same trap as the inspector panel in stage 5.
         dialog.SqlBlock.IsVisible = !string.IsNullOrWhiteSpace(action.Sql);

@@ -368,7 +368,9 @@ public sealed class MainWindowViewModel : ViewModelBase<ApplicationViewModel>
 
             if (session == null)
             {
-                StatusText = Localization.Format("Status.OpenFailed", Path.GetFileName(filePath));
+                StatusText = ApplicationVm.OpeningWasDeclined
+                    ? Localization["Dialog.Open.LeftAsItIs"]
+                    : Localization.Format("Status.OpenFailed", Path.GetFileName(filePath));
                 return;
             }
 

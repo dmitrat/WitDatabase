@@ -6,6 +6,7 @@ using OutWit.Database.Parser;
 using OutWit.Database.Parser.Expressions;
 using OutWit.Database.Parser.Analysis;
 using OutWit.Database.Parser.Serializers;
+using OutWit.Database.Types;
 
 namespace OutWit.Database.Definitions
 {
@@ -102,6 +103,28 @@ namespace OutWit.Database.Definitions
         #endregion
 
         #region Functions
+
+        /// <summary>
+        /// Whether the keys of this index differ between the forms; see <see cref="CURRENT_KEY_FORMAT"/>.
+        /// </summary>
+        /// <param name="table">The table the index belongs to.</param>
+        /// <returns>False when 15.1.0 and this version write the same keys for it.</returns>
+        internal bool HasKeysThatChanged(DefinitionTable table)
+        {
+            for (var i = 0; i < Columns.Count; i++)
+            {
+                // What an expression gives is known only row by row.
+                if (ResolveColumnExpression(i) != null)
+                    return true;
+
+                if (table.GetColumn(Columns[i])?.Type
+                    is WitDataType.Decimal or WitDataType.Guid
+                    or WitDataType.Float16 or WitDataType.Float32 or WitDataType.Float64)
+                    return true;
+            }
+
+            return false;
+        }
 
         public override string ToString()
         {
@@ -359,7 +382,8 @@ namespace OutWit.Database.Definitions
         /// A file written by 15.1.0 or before has no such member and reads as 0, and the engine writes those
         /// indexes anew when it opens the database. An older version cannot read a catalogue that holds
         /// this member and refuses the file. That is wanted: it would look for its own keys, find
-        /// nothing, and add keys of the old form between the new ones.
+        /// nothing, and add keys of the old form between the new ones. The catalogue holds the member only
+        /// when one of its indexes has keys of the new form; see <see cref="DefinitionIndexBeforeKeyFormat"/>.
         /// </remarks>
         [MemoryPackOrder(12)]
         public int KeyFormat { get; init; } = CURRENT_KEY_FORMAT;

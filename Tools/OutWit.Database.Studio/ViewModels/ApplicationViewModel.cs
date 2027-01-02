@@ -1,3 +1,4 @@
+using OutWit.Database.Exceptions;
 using OutWit.Database.Studio.Models;
 using OutWit.Database.Studio.Services;
 using OutWit.Database.Studio.Services.Localization;
@@ -163,6 +164,15 @@ public sealed class ApplicationViewModel
     {
         var session = await Connections.OpenAsync(connection, ct);
 
+        if (session == null && Connections.LastOpenError is WitOldIndexesException old
+                            && await Confirmations.AskAboutDestructiveActionAsync(Describe(connection, old)))
+        {
+            var allowed = connection.Clone();
+            allowed.MayRewriteOldIndexes = true;
+
+            session = await Connections.OpenAsync(allowed, ct);
+        }
+
         if (session == null)
             return null;
 
@@ -173,6 +183,24 @@ public sealed class ApplicationViewModel
         await DatabaseExplorerVm.RefreshAsync(session);
 
         return session;
+    }
+
+    /// <summary>
+    /// The question before a database of an earlier version is opened: what is done to it, and who cannot open
+    /// it afterwards.
+    /// </summary>
+    private DestructiveAction Describe(ConnectionInfo connection, WitOldIndexesException old)
+    {
+        return new DestructiveAction(
+            ConfirmationKind.RewritingOldIndexes,
+            Localization.Format("Confirm.OldIndexes.Headline", Path.GetFileName(connection.FilePath)),
+            Sql: null,
+            [
+                Localization.Format("Confirm.OldIndexes.Indexes", string.Join(", ", old.Indexes)),
+                Localization["Confirm.OldIndexes.Applications"],
+                Localization["Confirm.OldIndexes.NoWayBack"]
+            ],
+            Localization["Confirm.OldIndexes.Proceed"]);
     }
 
     /// <summary>
@@ -365,6 +393,12 @@ public sealed class ApplicationViewModel
     /// implementation this keeps the work and refuses the close.
     /// </summary>
     public IConfirmationService Confirmations { get; set; }
+
+    /// <summary>
+    /// Whether the last database stayed closed because the person did not want its indexes written anew. It is
+    /// as it was, and "could not be opened" would be the wrong sentence.
+    /// </summary>
+    public bool OpeningWasDeclined => Connections.LastOpenError is WitOldIndexesException;
 
     /// <summary>
     /// Pickers and dialogs. Never null: without a host-supplied implementation nothing is shown and

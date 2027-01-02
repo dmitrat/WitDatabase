@@ -116,7 +116,7 @@ public sealed partial class WitDbConnection : DbConnection
                         // exactly as it was before 5.0.0 and as SQLite's is without Cache=Shared.
                         m_database = BuildDatabase(options);
                         m_engine = new WitSqlEngine(m_database, new SchemaCatalog(m_database.Store),
-                            ownsStore: true, readOnly);
+                            ownsStore: true, readOnly, options.RewriteOldIndexes);
                         OwnsEngine = true;
                     }
                     else
@@ -127,7 +127,8 @@ public sealed partial class WitDbConnection : DbConnection
                         var signature = SharedDatabaseKey.BuildSignature(options);
                         m_lease = SharedDatabase.Acquire(key, signature, () => BuildDatabase(options));
                         m_database = m_lease.Database;
-                        m_engine = new WitSqlEngine(m_database, m_lease.Schema, ownsStore: false, readOnly);
+                        m_engine = new WitSqlEngine(m_database, m_lease.Schema, ownsStore: false, readOnly,
+                            options.RewriteOldIndexes);
                         OwnsEngine = false;
                     }
                 }

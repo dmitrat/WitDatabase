@@ -52,6 +52,7 @@ public sealed class Settings : ModelBase
             && AskBeforeDroppingObject.Is(other.AskBeforeDroppingObject)
             && AskBeforeUnfilteredWrite.Is(other.AskBeforeUnfilteredWrite)
             && AskBeforeLongScript.Is(other.AskBeforeLongScript)
+            && AskBeforeRewritingOldIndexes.Is(other.AskBeforeRewritingOldIndexes)
             && LogLevel.Is(other.LogLevel)
             && WindowWidth.Is(other.WindowWidth, tolerance)
             && WindowHeight.Is(other.WindowHeight, tolerance)
@@ -85,6 +86,7 @@ public sealed class Settings : ModelBase
             AskBeforeDroppingObject = AskBeforeDroppingObject,
             AskBeforeUnfilteredWrite = AskBeforeUnfilteredWrite,
             AskBeforeLongScript = AskBeforeLongScript,
+            AskBeforeRewritingOldIndexes = AskBeforeRewritingOldIndexes,
             LogLevel = LogLevel,
             WindowWidth = WindowWidth,
             WindowHeight = WindowHeight,
@@ -132,6 +134,7 @@ public sealed class Settings : ModelBase
         AskBeforeDroppingObject = other.AskBeforeDroppingObject;
         AskBeforeUnfilteredWrite = other.AskBeforeUnfilteredWrite;
         AskBeforeLongScript = other.AskBeforeLongScript;
+        AskBeforeRewritingOldIndexes = other.AskBeforeRewritingOldIndexes;
         LogLevel = other.LogLevel;
         WindowWidth = other.WindowWidth;
         WindowHeight = other.WindowHeight;
@@ -262,6 +265,13 @@ public sealed class Settings : ModelBase
     /// <summary>Ask before running a script of more than twenty statements. Off by default.</summary>
     [Notify]
     public bool AskBeforeLongScript { get; set; }
+
+    /// <summary>
+    /// Ask before opening a database whose indexes have to be written anew, after which the version that wrote
+    /// it cannot open it.
+    /// </summary>
+    [Notify]
+    public bool AskBeforeRewritingOldIndexes { get; set; } = true;
 
     #endregion
 

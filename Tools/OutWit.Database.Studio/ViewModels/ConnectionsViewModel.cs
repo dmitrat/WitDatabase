@@ -211,7 +211,9 @@ public sealed class ConnectionsViewModel : ViewModelBase<ApplicationViewModel>
 
         if (session == null)
         {
-            ErrorMessage = ApplicationVm.Localization["Dialog.Connections.CouldNotOpen"];
+            ErrorMessage = ApplicationVm.Localization[ApplicationVm.OpeningWasDeclined
+                ? "Dialog.Open.LeftAsItIs"
+                : "Dialog.Connections.CouldNotOpen"];
             return;
         }
 

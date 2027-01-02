@@ -2,12 +2,15 @@ using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
 using MemoryPack;
+using OutWit.Common.NUnit;
 using OutWit.Common.Utils;
 using OutWit.Database.Core.Builder;
 using OutWit.Database.Definitions;
 using OutWit.Database.Engine;
+using OutWit.Database.Exceptions;
 using OutWit.Database.Parser;
 using OutWit.Database.Parser.Expressions;
+using OutWit.Database.Schema;
 
 namespace OutWit.Database.Tests;
 
@@ -89,6 +92,61 @@ public sealed partial class WitSqlEngineIndexKeyFormatTests
             Assert.That(index.KeyFormat, Is.Zero, "the version that wrote it knew of no format");
             Assert.That(new DefinitionIndex { Name = "ix", TableName = "T", Columns = ["V"] }.KeyFormat,
                 Is.EqualTo(DefinitionIndex.CURRENT_KEY_FORMAT), "an index made now has the current one");
+        });
+    }
+
+    /// <summary>
+    /// 15.1.0 refuses a catalogue with the member it does not know, so a change of the schema writes the member only
+    /// where an index has keys that version could not read.
+    /// </summary>
+    [TestCase("CREATE INDEX iy ON Prices (Name, N DESC)")]
+    [TestCase("CREATE UNIQUE INDEX iy ON Prices (N) WHERE N > 5")]
+    [TestCase("CREATE TABLE Parts (Id BIGINT PRIMARY KEY, V DECIMAL(10,4), G GUID)")]
+    [TestCase("CREATE TABLE Parts (Id INT PRIMARY KEY, Code VARCHAR(20) UNIQUE)")]
+    [TestCase("ALTER TABLE Prices ADD COLUMN Note TEXT")]
+    [TestCase("ALTER TABLE Prices RENAME COLUMN Name TO Title")]
+    [TestCase("ALTER TABLE Prices RENAME TO Costs")]
+    [TestCase("CREATE INDEX iy ON Prices (V); DROP INDEX iy")]
+    public void AChangeWithoutNewKeysIsStoredAs15XStoresItTest(string change)
+    {
+        m_engine.Execute("CREATE TABLE Prices (Id BIGINT PRIMARY KEY, Name VARCHAR(50), N INT, V DECIMAL(10,4))");
+        m_engine.Execute("CREATE INDEX ix ON Prices (Name)");
+
+        foreach (var statement in change.Split(';'))
+            m_engine.Execute(statement);
+
+        var stored = MemoryPackSerializer.Deserialize<List<DefinitionIndexAsWrittenBy15X>>(StoredIndexes())!;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(stored.Select(index => index.Name), Does.Contain("ix"));
+            Assert.That(stored.Select(index => index.Name), Is.EquivalentTo(m_engine.Catalog.GetIndexes().Select(index => index.Name)));
+
+            foreach (var index in new SchemaCatalog(m_database.Store).GetIndexes())
+                Assert.That(index.With(x => x.KeyFormat, 1), Was.EqualTo(m_engine.GetIndex(index.Name)!.With(x => x.KeyFormat, 1)),
+                    $"{index.Name} reads back as it was");
+        });
+    }
+
+    [TestCase("CREATE INDEX iy ON Prices (V)")]
+    [TestCase("CREATE INDEX iy ON Prices (Name, V)")]
+    [TestCase("CREATE INDEX iy ON Prices (LOWER(Name))")]
+    [TestCase("CREATE TABLE Parts (Id GUID PRIMARY KEY)")]
+    [TestCase("CREATE TABLE Parts (Id BIGINT PRIMARY KEY, D DOUBLE UNIQUE)")]
+    [TestCase("ALTER TABLE Prices ALTER COLUMN Name TYPE DECIMAL(10,4)")]
+    public void AChangeWithNewKeysShutsOut15XTest(string change)
+    {
+        m_engine.Execute("CREATE TABLE Prices (Id BIGINT PRIMARY KEY, Name VARCHAR(50), N INT, V DECIMAL(10,4))");
+        m_engine.Execute("CREATE INDEX ix ON Prices (Name)");
+
+        m_engine.Execute(change);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(() => MemoryPackSerializer.Deserialize<List<DefinitionIndexAsWrittenBy15X>>(StoredIndexes()),
+                Throws.InstanceOf<MemoryPackSerializationException>());
+            Assert.That(new SchemaCatalog(m_database.Store).GetIndexes().Select(index => index.KeyFormat),
+                Has.All.EqualTo(DefinitionIndex.CURRENT_KEY_FORMAT));
         });
     }
 
@@ -191,6 +249,42 @@ public sealed partial class WitSqlEngineIndexKeyFormatTests
 
     #endregion
 
+    #region Refusing
+
+    [Test]
+    public void WhoAskedForNoRewritingIsRefusedAndNothingIsWrittenTest()
+    {
+        FillPrices("CREATE INDEX ix ON Prices (V)");
+        m_engine.Execute("CREATE INDEX other ON Prices (N)");
+        MakeOld("ix", value => Encoding.UTF8.GetBytes(value.ToString(CultureInfo.InvariantCulture)));
+        m_database.GetIndex("ix")!.Add([1, 2, 3], RowKey(1));
+        m_database.DropIndex("other");
+
+        var refused = Assert.Throws<WitOldIndexesException>(() => OpenWithoutRewriting());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused!.Indexes, Is.EqualTo(new[] { "ix" }));
+            Assert.That(refused.Message, Does.Contain("ix").And.Contain("Rewrite Old Indexes"));
+            Assert.That(new SchemaCatalog(m_database.Store).GetIndex("ix")!.KeyFormat, Is.Zero);
+            Assert.That(m_database.GetIndex("ix")!.Contains(new byte[] { 1, 2, 3 }), Is.True);
+            Assert.That(m_database.GetIndex("other"), Is.Null, "nor is an index without its content built");
+        });
+    }
+
+    [Test]
+    public void WhoAskedForNoRewritingOpensADatabaseThatNeedsNoneTest()
+    {
+        FillPrices("CREATE INDEX ix ON Prices (N)");
+        m_engine.Catalog.ReplaceIndexes([m_engine.GetIndex("ix")!.With(x => x.KeyFormat, 0)]);
+
+        using var engine = OpenWithoutRewriting();
+
+        Assert.That(engine.Query("SELECT COUNT(*) FROM Prices WHERE N <= 7")[0][0].AsInt64(), Is.EqualTo(7));
+    }
+
+    #endregion
+
     #region Tools
 
     private void FillPrices(string createIndex)
@@ -210,6 +304,17 @@ public sealed partial class WitSqlEngineIndexKeyFormatTests
             index.Add(key(row[1].AsDecimal()), RowKey(row[0].AsInt64()));
 
         m_engine.Catalog.ReplaceIndexes([m_engine.GetIndex(name)!.With(x => x.KeyFormat, 0)]);
+    }
+
+    private WitSqlEngine OpenWithoutRewriting()
+    {
+        return new WitSqlEngine(m_database, new SchemaCatalog(m_database.Store), ownsStore: false, readOnly: false,
+            rewriteOldIndexes: false);
+    }
+
+    private byte[] StoredIndexes()
+    {
+        return m_database.Store.Get("$schema:_indexes"u8)!;
     }
 
     private void Reopen()
