@@ -92,22 +92,12 @@ public sealed class IteratorHashJoin : IteratorBase
         m_residualCondition = residualCondition;
         m_evaluator = new ExpressionEvaluator(context);
 
-        Schema = BuildSchema(left.Schema, right.Schema);
+        Schema = JoinSchema.Build(left.Schema, right.Schema, joinType);
     }
 
     #endregion
 
     #region Functions
-
-    private static IReadOnlyList<WitSqlColumnInfo> BuildSchema(
-        IReadOnlyList<WitSqlColumnInfo> leftSchema,
-        IReadOnlyList<WitSqlColumnInfo> rightSchema)
-    {
-        var schema = new List<WitSqlColumnInfo>(leftSchema.Count + rightSchema.Count);
-        schema.AddRange(leftSchema);
-        schema.AddRange(rightSchema);
-        return schema;
-    }
 
     private HashKey ComputeHashKey(WitSqlRow row, bool isBuildSide)
     {

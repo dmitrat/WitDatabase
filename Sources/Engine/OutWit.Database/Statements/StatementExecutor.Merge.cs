@@ -341,88 +341,17 @@ public sealed partial class StatementExecutor
         ExpressionEvaluator evaluator,
         string sourceAlias)
     {
-        var values = new WitSqlValue[targetTable.Columns.Count];
-        var names = targetTable.Columns.Select(c => c.Name).ToArray();
-        var dummyRow = new WitSqlRow([], []);
-        long rowId = 0;
-
-        // Initialize with defaults (skip computed columns for now)
-        for (int i = 0; i < targetTable.Columns.Count; i++)
-        {
-            var col = targetTable.Columns[i];
-            if (col.IsComputed)
-            {
-                values[i] = WitSqlValue.Null;
-            }
-            else if (col.IsAutoIncrement)
-            {
-                rowId = m_context.Database.GetNextAutoIncrement(targetTable.Name);
-                values[i] = WitSqlValue.FromInt(rowId);
-            }
-            else if (col.ResolveDefault() is not null)
-            {
-                var defaultExpr = col.ResolveDefault()!;
-                values[i] = evaluator.Evaluate(defaultExpr, dummyRow);
-            }
-            else
-            {
-                values[i] = WitSqlValue.Null;
-            }
-        }
-
-        // Build source row with alias prefix for expression evaluation
+        // The source row under its alias, for the expressions of the value list
         var sourceRowForEval = BuildSourceRowForEval(sourceRow, sourceAlias);
 
-        // Set values from INSERT columns/values
-        if (whenClause.InsertColumns != null && whenClause.InsertValues != null)
-        {
-            for (int i = 0; i < whenClause.InsertColumns.Count && i < whenClause.InsertValues.Count; i++)
-            {
-                var colIndex = targetTable.GetOrdinal(whenClause.InsertColumns[i]);
-                if (colIndex >= 0)
-                {
-                    var col = targetTable.Columns[colIndex];
-                    if (col.IsComputed)
-                    {
-                        throw new InvalidOperationException(
-                            $"Cannot INSERT into computed column '{col.Name}'");
-                    }
-                    values[colIndex] = evaluator.Evaluate(whenClause.InsertValues[i], sourceRowForEval);
-                }
-            }
-        }
-        else if (whenClause.InsertValues != null)
-        {
-            // Positional: INSERT VALUES (...)
-            int valueIndex = 0;
-            for (int i = 0; i < targetTable.Columns.Count && valueIndex < whenClause.InsertValues.Count; i++)
-            {
-                var col = targetTable.Columns[i];
-                if (!col.IsComputed)
-                {
-                    values[i] = evaluator.Evaluate(whenClause.InsertValues[valueIndex], sourceRowForEval);
-                    valueIndex++;
-                }
-            }
-        }
+        var given = whenClause.InsertValues?
+            .Select(value => evaluator.Evaluate(value, sourceRowForEval))
+            .ToArray() ?? [];
 
-        // Calculate STORED computed columns
-        RecalculateStoredComputedColumns(targetTable, values, names, evaluator);
-
-        var row = new WitSqlRow(values, names);
-
-        // Validate NOT NULL constraints
-        for (int i = 0; i < targetTable.Columns.Count; i++)
-        {
-            var col = targetTable.Columns[i];
-            if (!col.Nullable && values[i].IsNull)
-            {
-                throw new InvalidOperationException($"NOT NULL constraint failed: {targetTable.Name}.{col.Name}");
-            }
-        }
+        var (row, _, generatedKeys) = BuildNewRow(targetTable, whenClause.InsertColumns, given, evaluator);
 
         row = CoerceDeclaredScale(targetTable, row);
-        ValidateConstraints(targetTable, row, targetTable.Name);
+        ValidateConstraintsWithAutoGen(targetTable, row, targetTable.Name, generatedKeys);
         m_context.Database.InsertRow(targetTable.Name, row);
     }
 

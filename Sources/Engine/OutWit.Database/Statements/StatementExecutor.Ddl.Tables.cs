@@ -58,6 +58,8 @@ public sealed partial class StatementExecutor
                 namedConstraints);
         }
 
+        ForbidNullInPrimaryKey(createTable, columns);
+
         var metadata = new DefinitionTable
         {
             Name = createTable.TableName,
@@ -231,6 +233,34 @@ public sealed partial class StatementExecutor
         }
 
         return col;
+    }
+
+    /// <summary>
+    /// Makes every column of the primary key NOT NULL, whether or not the statement says so.
+    /// </summary>
+    /// <remarks>
+    /// In 15.1.0 and before a key took NULL, and took it many times over, as no two of them are equal. A
+    /// table made then keeps what its definition says; <c>ALTER COLUMN … SET NOT NULL</c> brings it
+    /// under the rule.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">Thrown when a key column is declared NULL.</exception>
+    private static void ForbidNullInPrimaryKey(WitSqlStatementCreateTable createTable, List<DefinitionColumn> columns)
+    {
+        foreach (var column in columns.Where(column => column.IsPrimaryKey && !column.IsComputed))
+        {
+            var declaredNull = createTable.Columns
+                .First(declared => declared.Name.Equals(column.Name, StringComparison.OrdinalIgnoreCase))
+                .Constraints?.Any(constraint => constraint is ColumnConstraintNotNull { IsNotNull: false });
+
+            if (declaredNull == true)
+            {
+                throw new InvalidOperationException(
+                    $"Column '{column.Name}' of table '{createTable.TableName}' is declared NULL and is "
+                    + "part of the primary key. A primary key holds no NULL.");
+            }
+
+            column.Nullable = false;
+        }
     }
 
     private static void ProcessTableConstraints(

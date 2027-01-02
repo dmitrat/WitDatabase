@@ -55,25 +55,12 @@ public sealed class IteratorJoin : IteratorBase
         m_joinType = joinType;
         m_onCondition = onCondition;
         m_evaluator = new ExpressionEvaluator(context);
-        Schema = BuildSchema();
+        Schema = JoinSchema.Build(left.Schema, right.Schema, joinType);
     }
 
     #endregion
 
     #region Functions
-
-    private IReadOnlyList<WitSqlColumnInfo> BuildSchema()
-    {
-        var schema = new List<WitSqlColumnInfo>(m_left.Schema.Count + m_right.Schema.Count);
-
-        foreach (var col in m_left.Schema)
-            schema.Add(col);
-
-        foreach (var col in m_right.Schema)
-            schema.Add(col);
-
-        return schema;
-    }
 
     private bool MatchesCondition(WitSqlRow row)
     {

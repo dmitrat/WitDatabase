@@ -1341,11 +1341,32 @@ public sealed partial class StatementExecutor
 
         var written = beforeRow!.Value;
 
+        RefuseNullInForeignKey(childTableName, written, assignedColumns);
+
         m_context.Database.UpdateRow(childTableName, rowId, written);
 
         WitSqlRow? afterRow = written;
         FireTriggers(childTableName, TriggerEvent.Update, TriggerTime.After, oldRow, ref afterRow,
             assignedColumns);
+    }
+
+    /// <summary>
+    /// Refuses a SET NULL or SET DEFAULT that would leave NULL in a NOT NULL column of the child.
+    /// </summary>
+    /// <remarks>
+    /// The foreign key's columns and no others: nothing else of the row is being written.
+    /// </remarks>
+    private void RefuseNullInForeignKey(string childTableName, WitSqlRow row, IReadOnlySet<string> foreignKeyColumns)
+    {
+        var childTable = m_context.Database.GetTable(childTableName);
+        if (childTable == null)
+            return;
+
+        foreach (var column in childTable.Columns)
+        {
+            if (!column.Nullable && foreignKeyColumns.Contains(column.Name) && row[column.Name].IsNull)
+                throw new InvalidOperationException($"NOT NULL constraint failed: {childTable.Name}.{column.Name}");
+        }
     }
 
     #endregion
