@@ -1,3 +1,4 @@
+using OutWit.Database.Context;
 using OutWit.Database.Parser.Expressions;
 using OutWit.Database.Parser.Schema.Types;
 using OutWit.Database.Query;
@@ -19,8 +20,8 @@ public sealed partial class ExpressionEvaluator
     private WitSqlValue EvaluateSubquery(WitSqlExpressionSubquery subquery, WitSqlRow row)
     {
         // Set outer row for correlated subqueries
-        var savedOuterRow = m_context.OuterRow;
-        m_context.OuterRow = row;
+        var savedOuter = m_context.Outer;
+        m_context.Outer = new ContextOuterRow(row, savedOuter);
 
         try
         {
@@ -59,7 +60,7 @@ public sealed partial class ExpressionEvaluator
         }
         finally
         {
-            m_context.OuterRow = savedOuterRow;
+            m_context.Outer = savedOuter;
         }
     }
 
@@ -73,8 +74,8 @@ public sealed partial class ExpressionEvaluator
     private WitSqlValue EvaluateExists(WitSqlExpressionExists exists, WitSqlRow row)
     {
         // Set outer row for correlated subqueries
-        var savedOuterRow = m_context.OuterRow;
-        m_context.OuterRow = row;
+        var savedOuter = m_context.Outer;
+        m_context.Outer = new ContextOuterRow(row, savedOuter);
 
         try
         {
@@ -95,7 +96,7 @@ public sealed partial class ExpressionEvaluator
         }
         finally
         {
-            m_context.OuterRow = savedOuterRow;
+            m_context.Outer = savedOuter;
         }
     }
 
@@ -111,8 +112,8 @@ public sealed partial class ExpressionEvaluator
         var value = Evaluate(inExpr.Expression, row);
 
         // Set outer row for correlated subqueries
-        var savedOuterRow = m_context.OuterRow;
-        m_context.OuterRow = row;
+        var savedOuter = m_context.Outer;
+        m_context.Outer = new ContextOuterRow(row, savedOuter);
 
         try
         {
@@ -171,7 +172,7 @@ public sealed partial class ExpressionEvaluator
         }
         finally
         {
-            m_context.OuterRow = savedOuterRow;
+            m_context.Outer = savedOuter;
         }
     }
 
@@ -188,8 +189,8 @@ public sealed partial class ExpressionEvaluator
         var leftValue = Evaluate(quantified.Expression, row);
 
         // Set outer row for correlated subqueries
-        var savedOuterRow = m_context.OuterRow;
-        m_context.OuterRow = row;
+        var savedOuter = m_context.Outer;
+        m_context.Outer = new ContextOuterRow(row, savedOuter);
 
         try
         {
@@ -213,7 +214,7 @@ public sealed partial class ExpressionEvaluator
         }
         finally
         {
-            m_context.OuterRow = savedOuterRow;
+            m_context.Outer = savedOuter;
         }
     }
 

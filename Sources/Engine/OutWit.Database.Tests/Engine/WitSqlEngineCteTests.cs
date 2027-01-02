@@ -686,24 +686,26 @@ public sealed class WitSqlEngineCteTests : WitSqlEngineTestsBase
     }
 
     [Test]
-    public void RecursiveCteRequiresUnionAllTest()
+    public void RecursiveCteWithUnionGivesWhatUnionAllGivesForATreeTest()
     {
         InsertCategoryHierarchy();
 
-        var ex = Assert.Throws<InvalidOperationException>(() =>
-            m_engine.Query(@"
+        Assert.That(Read("UNION"), Is.Not.Empty);
+        Assert.That(Read("UNION"), Is.EqualTo(Read("UNION ALL")));
+
+        string[] Read(string union) => m_engine.Query($@"
                 WITH RECURSIVE CategoryTree (Id, Name, ParentId, Level) AS (
                     SELECT Id, Name, ParentId, 0 AS Level
                     FROM Categories
                     WHERE ParentId IS NULL
-                    UNION
+                    {union}
                     SELECT c.Id, c.Name, c.ParentId, ct.Level + 1
                     FROM Categories c
                     INNER JOIN CategoryTree ct ON c.ParentId = ct.Id
                 )
-                SELECT * FROM CategoryTree"));
-
-        Assert.That(ex!.Message, Does.Contain("UNION ALL"));
+                SELECT * FROM CategoryTree")
+            .Select(row => $"{row["Name"].AsString()} {row["Level"].AsInt64()}")
+            .ToArray();
     }
 
     [Test]

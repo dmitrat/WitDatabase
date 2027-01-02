@@ -6,6 +6,7 @@ using OutWit.Database.Iterators;
 using OutWit.Database.Model;
 using OutWit.Database.Parser.Expressions;
 using OutWit.Database.Parser.Schema.Types;
+using OutWit.Database.Query;
 using OutWit.Database.Sql;
 using OutWit.Database.Types;
 using OutWit.Database.Values;
@@ -84,10 +85,10 @@ public sealed class DmlOptimizer
         if (pkCondition != null)
         {
             // Use direct row lookup by primary key - O(log n) via PK index
-            var iterator = CreatePrimaryKeyIterator(tableName, table, pkCondition.Value, whereClause);
+            var iterator = CreatePrimaryKeyIterator(tableName, table, pkCondition.Value);
             if (iterator != null)
             {
-                return WrapWithAlias(iterator, alias);
+                return FilterWithAlias(iterator, alias, whereClause);
             }
         }
 
@@ -104,19 +105,15 @@ public sealed class DmlOptimizer
                     tableName, whereClause, indexes, estimatedRows, table: table);
                 if (strategy != null)
                 {
-                    var indexIterator = CreateIndexIterator(tableName, strategy);
-                    
-                    // Apply remaining WHERE predicates not covered by index
-                    var filteredIterator = ApplyRemainingFilter(indexIterator, whereClause, strategy);
-                    return WrapWithAlias(filteredIterator, alias);
+                    // The whole condition is applied to what the index finds, for safety: a value no key
+                    // can stand for is answered with every row.
+                    return FilterWithAlias(CreateIndexIterator(tableName, strategy), alias, whereClause);
                 }
             }
         }
 
         // Fall back to full scan with filter
-        var scanIterator = m_context.Database.CreateTableScan(tableName);
-        var filterIterator = new IteratorFilter(scanIterator, whereClause, m_context);
-        return WrapWithAlias(filterIterator, alias);
+        return FilterWithAlias(m_context.Database.CreateTableScan(tableName), alias, whereClause);
     }
 
     #endregion
@@ -145,27 +142,27 @@ public sealed class DmlOptimizer
         {
             // Check for column = value pattern
             if (binary.Left is WitSqlExpressionColumnRef leftCol &&
-                leftCol.ColumnName.Equals(pkColumn.Name, StringComparison.OrdinalIgnoreCase))
+                leftCol.ColumnName.Equals(pkColumn.Name, StringComparison.OrdinalIgnoreCase) &&
+                !SubqueryReferences.NeedTheRow(binary.Right))
             {
                 return new PrimaryKeyCondition
                 {
                     ColumnName = pkColumn.Name,
                     ColumnType = pkColumn.Type,
-                    ValueExpression = binary.Right,
-                    FullCondition = whereClause
+                    ValueExpression = binary.Right
                 };
             }
             
             // Check for value = column pattern (reversed)
             if (binary.Right is WitSqlExpressionColumnRef rightCol &&
-                rightCol.ColumnName.Equals(pkColumn.Name, StringComparison.OrdinalIgnoreCase))
+                rightCol.ColumnName.Equals(pkColumn.Name, StringComparison.OrdinalIgnoreCase) &&
+                !SubqueryReferences.NeedTheRow(binary.Left))
             {
                 return new PrimaryKeyCondition
                 {
                     ColumnName = pkColumn.Name,
                     ColumnType = pkColumn.Type,
-                    ValueExpression = binary.Left,
-                    FullCondition = whereClause
+                    ValueExpression = binary.Left
                 };
             }
         }
@@ -174,46 +171,22 @@ public sealed class DmlOptimizer
         if (whereClause is WitSqlExpressionBinary andBinary && 
             andBinary.Operator == BinaryOperatorType.And)
         {
-            // Try left side
-            var left = TryExtractPrimaryKeyCondition(andBinary.Left, table);
-            if (left != null)
-            {
-                return new PrimaryKeyCondition
-                {
-                    ColumnName = left.Value.ColumnName,
-                    ColumnType = left.Value.ColumnType,
-                    ValueExpression = left.Value.ValueExpression,
-                    FullCondition = whereClause,  // Full condition includes additional predicates
-                    HasAdditionalPredicates = true
-                };
-            }
-
-            // Try right side
-            var right = TryExtractPrimaryKeyCondition(andBinary.Right, table);
-            if (right != null)
-            {
-                return new PrimaryKeyCondition
-                {
-                    ColumnName = right.Value.ColumnName,
-                    ColumnType = right.Value.ColumnType,
-                    ValueExpression = right.Value.ValueExpression,
-                    FullCondition = whereClause,
-                    HasAdditionalPredicates = true
-                };
-            }
+            return TryExtractPrimaryKeyCondition(andBinary.Left, table)
+                ?? TryExtractPrimaryKeyCondition(andBinary.Right, table);
         }
 
         return null;
     }
 
     /// <summary>
-    /// Creates an iterator for primary key lookup using the implicit PK index.
+    /// Creates an iterator for primary key lookup using the implicit PK index. The condition is still to
+    /// be applied to what it finds, even when it says nothing more than the key: a value no key can stand
+    /// for is answered with the whole table, and a DELETE must not take that for an answer.
     /// </summary>
     private IResultIterator? CreatePrimaryKeyIterator(
         string tableName,
         DefinitionTable table,
-        PrimaryKeyCondition pkCondition,
-        WitSqlExpression fullWhereClause)
+        PrimaryKeyCondition pkCondition)
     {
         // Evaluate the PK value
         var evaluator = new ExpressionEvaluator(m_context);
@@ -242,12 +215,8 @@ public sealed class DmlOptimizer
         
         if (pkIndex != null)
         {
-            // Use the PK index for O(log n) lookup. The condition is applied to what it finds even when
-            // it says nothing more than the key: a value no key can stand for is answered with the whole
-            // table, and a DELETE must not take that for an answer.
-            var indexIterator = m_context.Database.CreateIndexSeek(tableName, pkIndexName, [pkValue]);
-
-            return new IteratorFilter(indexIterator, fullWhereClause, m_context);
+            // Use the PK index for O(log n) lookup.
+            return m_context.Database.CreateIndexSeek(tableName, pkIndexName, [pkValue]);
         }
 
         // Fallback: For single-column AUTOINCREMENT PK without explicit index,
@@ -265,16 +234,6 @@ public sealed class DmlOptimizer
             if (row == null)
             {
                 return new IteratorEmpty(BuildTableSchema(table));
-            }
-
-            // If there are additional predicates, verify they match
-            if (pkCondition.HasAdditionalPredicates)
-            {
-                var result = evaluator.Evaluate(fullWhereClause, row.Value);
-                if (!result.AsBool())
-                {
-                    return new IteratorEmpty(BuildTableSchema(table));
-                }
             }
 
             return new IteratorSingleRow(row.Value.Values.ToArray(), row.Value.ColumnNames.ToArray());
@@ -358,20 +317,6 @@ public sealed class DmlOptimizer
         }
     }
 
-    /// <summary>
-    /// Applies remaining WHERE predicates not covered by the index.
-    /// </summary>
-    private IResultIterator ApplyRemainingFilter(
-        IResultIterator iterator,
-        WitSqlExpression whereClause,
-        IndexStrategy strategy)
-    {
-        // If the index covered the entire WHERE clause, no additional filtering needed
-        // For now, we apply the full WHERE as a safety measure
-        // A more sophisticated implementation would remove the indexed predicates
-        return new IteratorFilter(iterator, whereClause, m_context);
-    }
-
     #endregion
 
     #region Helpers
@@ -410,6 +355,22 @@ public sealed class DmlOptimizer
         return new IteratorAlias(iterator, alias);
     }
 
+    /// <summary>
+    /// Gives the rows that meet a condition, their columns named with the alias as well.
+    /// </summary>
+    /// <remarks>
+    /// Naming a row costs more than asking it, so it comes last, but for a condition with a subquery in
+    /// it: that one knows the row by <c>alias.column</c> only. In 15.1.0 and before it did not find the
+    /// column there, took its own column of that name, and <c>DELETE FROM T WHERE NOT EXISTS (SELECT 1 FROM
+    /// S WHERE S.Id = T.Id)</c> deleted nothing.
+    /// </remarks>
+    private IResultIterator FilterWithAlias(IResultIterator iterator, string alias, WitSqlExpression whereClause)
+    {
+        return SubqueryReferences.AreIn(whereClause)
+            ? new IteratorFilter(WrapWithAlias(iterator, alias), whereClause, m_context)
+            : WrapWithAlias(new IteratorFilter(iterator, whereClause, m_context), alias);
+    }
+
     #endregion
 
     #region Nested Types
@@ -422,8 +383,6 @@ public sealed class DmlOptimizer
         public required string ColumnName { get; init; }
         public required WitDataType ColumnType { get; init; }
         public required WitSqlExpression ValueExpression { get; init; }
-        public required WitSqlExpression FullCondition { get; init; }
-        public bool HasAdditionalPredicates { get; init; }
     }
 
     #endregion

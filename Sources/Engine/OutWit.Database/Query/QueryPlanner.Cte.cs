@@ -1,8 +1,10 @@
+using OutWit.Database.Context;
+using OutWit.Database.Interfaces;
 using OutWit.Database.Iterators;
 using OutWit.Database.Model;
 using OutWit.Database.Parser.Schema.Clauses;
+using OutWit.Database.Parser.Statements;
 using OutWit.Database.Sql;
-using OutWit.Database.Values;
 
 namespace OutWit.Database.Query;
 
@@ -11,287 +13,95 @@ namespace OutWit.Database.Query;
 /// </summary>
 public sealed partial class QueryPlanner
 {
-    #region CTE Registration
+    #region CTE Scope
 
     /// <summary>
-    /// Registers CTE definitions from the WITH clause into the execution context.
+    /// Plans a query with the names of a scope in force, and sees to it that they are when it is read.
     /// </summary>
-    private void RegisterCteDefinitions(Parser.Statements.WitSqlStatementSelect select)
+    /// <param name="scope">The scope, or null for a query that stands in none.</param>
+    /// <param name="plan">Plans the query.</param>
+    private IResultIterator PlanInScope(ContextCteScope? scope, Func<IResultIterator> plan)
     {
-        if (select.CteDefinitions == null || select.CteDefinitions.Count == 0)
-            return;
+        var reader = m_context.Ctes;
+        m_context.Ctes = scope;
 
-        foreach (var cte in select.CteDefinitions)
+        try
         {
-            if (m_context.CteDefinitions.ContainsKey(cte.Name))
-            {
-                throw new InvalidOperationException($"Duplicate CTE name: '{cte.Name}'");
-            }
-
-            // For recursive CTEs, we need to mark them specially
-            if (select.IsRecursive)
-            {
-                // Store with a marker that this is a recursive CTE
-                m_context.CteDefinitions[cte.Name] = cte;
-                m_context.State[$"CTE_RECURSIVE_{cte.Name}"] = true;
-            }
-            else
-            {
-                m_context.CteDefinitions[cte.Name] = cte;
-            }
+            return new IteratorCteScope(plan(), m_context, scope);
+        }
+        finally
+        {
+            m_context.Ctes = reader;
         }
     }
 
-    /// <summary>
-    /// Tries to resolve a table name as a CTE reference.
-    /// </summary>
-    /// <param name="tableName">The table name to resolve.</param>
-    /// <returns>The CTE definition if found, null otherwise.</returns>
-    private ClauseCteDefinition? TryGetCteDefinition(string tableName)
-    {
-        return m_context.CteDefinitions.TryGetValue(tableName, out var cteDef) 
-            ? cteDef 
-            : null;
-    }
+    private ContextCteScope CreateCteScope(WitSqlStatementSelect select) =>
+        new(select.CteDefinitions!, select.IsRecursive, m_context.Ctes, m_context.Outer);
 
     /// <summary>
-    /// Checks if a CTE is marked as recursive.
+    /// Says whether a name stands for a query of a <c>WITH</c> clause here. What is known about the table of
+    /// that name has nothing to do with the query then.
     /// </summary>
-    private bool IsRecursiveCte(string cteName)
-    {
-        return m_context.State.TryGetValue($"CTE_RECURSIVE_{cteName}", out var value) 
-               && value is true;
-    }
-
-    #endregion
-
-    #region CTE Working Table Management
-
-    /// <summary>
-    /// Gets the in-memory working table for recursive CTE execution.
-    /// </summary>
-    private List<WitSqlRow>? GetRecursiveWorkingTable(string cteName)
-    {
-        return m_context.State.TryGetValue($"CTE_WORKING_{cteName}", out var value)
-            ? value as List<WitSqlRow>
-            : null;
-    }
-
-    /// <summary>
-    /// Gets the schema for the recursive CTE working table.
-    /// </summary>
-    private IReadOnlyList<WitSqlColumnInfo>? GetRecursiveWorkingTableSchema(string cteName)
-    {
-        return m_context.State.TryGetValue($"CTE_SCHEMA_{cteName}", out var value)
-            ? value as IReadOnlyList<WitSqlColumnInfo>
-            : null;
-    }
-
-    /// <summary>
-    /// Sets the in-memory working table for recursive CTE execution.
-    /// </summary>
-    private void SetRecursiveWorkingTable(string cteName, List<WitSqlRow> rows, IReadOnlyList<WitSqlColumnInfo>? schema = null)
-    {
-        m_context.State[$"CTE_WORKING_{cteName}"] = rows;
-        if (schema != null)
-        {
-            m_context.State[$"CTE_SCHEMA_{cteName}"] = schema;
-        }
-    }
-
-    #endregion
-
-    #region CTE Caching
-
-    /// <summary>
-    /// Tries to get cached CTE results.
-    /// </summary>
-    /// <param name="cteName">The CTE name.</param>
-    /// <returns>The cached entry if found, null otherwise.</returns>
-    private CteCacheEntry? TryGetCachedCte(string cteName)
-    {
-        return m_context.CteCache.TryGetValue(cteName, out var entry) ? entry : null;
-    }
-
-    /// <summary>
-    /// Caches CTE results for reuse.
-    /// </summary>
-    /// <param name="cteName">The CTE name.</param>
-    /// <param name="rows">The rows to cache.</param>
-    /// <param name="schema">The schema of the cached rows.</param>
-    private void CacheCteResults(string cteName, IReadOnlyList<WitSqlRow> rows, IReadOnlyList<WitSqlColumnInfo> schema)
-    {
-        m_context.CteCache[cteName] = new CteCacheEntry
-        {
-            Rows = rows,
-            Schema = schema
-        };
-    }
+    private bool IsCte(string name) => m_context.Ctes?.Find(name) != null;
 
     #endregion
 
     #region CTE Iterator Creation
 
-    private Interfaces.IResultIterator CreateCteIterator(ClauseCteDefinition cteDef, string alias)
+    /// <summary>
+    /// Gives the rows of a query of a <c>WITH</c> clause, which is read once, when it is first asked for.
+    /// </summary>
+    /// <param name="scope">The scope that holds the name.</param>
+    /// <param name="name">The name of the query.</param>
+    /// <param name="alias">What the reader calls it.</param>
+    private IResultIterator CreateCteIterator(ContextCteScope scope, string name, string alias)
     {
-        // Check if we already have cached results for this CTE
-        var cached = TryGetCachedCte(cteDef.Name);
-        if (cached != null)
-        {
-            // Use cached results
-            var cachedIterator = new IteratorInMemory(cached.Rows, cached.Schema);
-            return WrapWithAlias(cachedIterator, alias);
-        }
-        
-        // Execute CTE and cache results
-        var cteIterator = Plan(cteDef.Query);
-        
-        // If CTE has explicit column names, rename the columns
-        if (cteDef.ColumnNames != null && cteDef.ColumnNames.Count > 0)
-        {
-            cteIterator = new IteratorColumnRename(cteIterator, cteDef.ColumnNames);
-        }
-        
-        // Materialize the CTE results into memory and cache them
-        var rows = new List<WitSqlRow>();
-        cteIterator.Open();
+        var rows = scope.RowsOf(name) ?? ReadCte(scope, scope.DefinitionOf(name));
+
+        return WrapWithAlias(new IteratorInMemory(rows.Rows, rows.Schema), alias);
+    }
+
+    private CteCacheEntry ReadCte(ContextCteScope scope, ClauseCteDefinition cte)
+    {
+        scope.BeginReading(cte.Name);
+
+        var reader = m_context.Ctes;
+        var readerRows = m_context.Outer;
+
+        m_context.Ctes = scope;
+        m_context.Outer = scope.Outer;
+
+        CteCacheEntry? result = null;
+
         try
         {
-            // Get schema after opening (schema might be built during Open)
-            var schema = cteIterator.Schema;
-            
-            while (cteIterator.MoveNext())
-            {
-                rows.Add(cteIterator.Current);
-            }
-            
-            // Cache the results
-            CacheCteResults(cteDef.Name, rows, schema);
-            
-            // Return iterator over cached results
-            var cachedIterator = new IteratorInMemory(rows, schema);
-            return WrapWithAlias(cachedIterator, alias);
+            result = scope.IsRecursive && SubqueryReferences.Reads(cte.Query, cte.Name)
+                ? ReadRecursiveCte(scope, cte)
+                : ReadToTheEnd(Plan(cte.Query), cte.ColumnNames);
+
+            return result;
         }
         finally
         {
-            cteIterator.Dispose();
+            m_context.Ctes = reader;
+            m_context.Outer = readerRows;
+            scope.EndReading(cte.Name, result);
         }
     }
 
-    private Interfaces.IResultIterator CreateRecursiveCteIterator(ClauseCteDefinition cteDef, string alias)
+    private static CteCacheEntry ReadToTheEnd(IResultIterator iterator, IReadOnlyList<string>? names = null)
     {
-        var cteQuery = cteDef.Query;
-        
-        // Recursive CTE must have UNION ALL
-        if (cteQuery.SetOperations == null || cteQuery.SetOperations.Count == 0)
+        using (iterator)
         {
-            throw new InvalidOperationException(
-                $"Recursive CTE '{cteDef.Name}' must contain UNION ALL");
+            iterator.Open();
+
+            var rows = new List<WitSqlRow>();
+            while (iterator.MoveNext())
+                rows.Add(RenameRowColumns(iterator.Current, names));
+
+            // Asked for after opening: a VALUES query knows its types only then
+            return new CteCacheEntry { Rows = rows, Schema = RenameSchemaColumns(iterator.Schema, names) };
         }
-
-        var setOp = cteQuery.SetOperations[0];
-        if (!setOp.IsAll)
-        {
-            throw new InvalidOperationException(
-                $"Recursive CTE '{cteDef.Name}' requires UNION ALL, not UNION");
-        }
-
-        // Step 1: Execute anchor member (the base SELECT before UNION ALL)
-        var anchorQuery = new Parser.Statements.WitSqlStatementSelect
-        {
-            IsDistinct = cteQuery.IsDistinct,
-            IsRecursive = false,
-            CteDefinitions = null,
-            SelectList = cteQuery.SelectList,
-            FromClause = cteQuery.FromClause,
-            WhereClause = cteQuery.WhereClause,
-            GroupByClause = cteQuery.GroupByClause,
-            HavingClause = cteQuery.HavingClause,
-            ValuesRows = cteQuery.ValuesRows
-        };
-
-        var allRows = new List<WitSqlRow>();
-        var workingTable = new List<WitSqlRow>();
-        IReadOnlyList<WitSqlColumnInfo>? schema = null;
-        
-        // Execute anchor
-        var anchorIterator = Plan(anchorQuery);
-        anchorIterator.Open();
-        try
-        {
-            schema = anchorIterator.Schema;
-            
-            while (anchorIterator.MoveNext())
-            {
-                var row = RenameRowColumns(anchorIterator.Current, cteDef.ColumnNames);
-                workingTable.Add(row);
-                allRows.Add(row);
-            }
-        }
-        finally
-        {
-            anchorIterator.Dispose();
-        }
-
-        // Update schema with renamed columns if needed
-        if (cteDef.ColumnNames != null && cteDef.ColumnNames.Count > 0 && schema != null)
-        {
-            schema = RenameSchemaColumns(schema, cteDef.ColumnNames);
-        }
-
-        // Step 2: Iteratively execute recursive member
-        var recursiveQuery = setOp.RightQuery;
-        int recursionDepth = 0;
-
-        while (workingTable.Count > 0 && recursionDepth < MAX_RECURSION_DEPTH)
-        {
-            recursionDepth++;
-            
-            // Set working table for recursive reference with schema
-            SetRecursiveWorkingTable(cteDef.Name, workingTable, schema);
-            
-            var newRows = new List<WitSqlRow>();
-            
-            // Execute recursive member
-            var recursiveIterator = Plan(recursiveQuery);
-            recursiveIterator.Open();
-            try
-            {
-                while (recursiveIterator.MoveNext())
-                {
-                    var row = RenameRowColumns(recursiveIterator.Current, cteDef.ColumnNames);
-                    newRows.Add(row);
-                    allRows.Add(row);
-                }
-            }
-            finally
-            {
-                recursiveIterator.Dispose();
-            }
-
-            // Swap working table for next iteration
-            workingTable = newRows;
-        }
-
-        // Clear working table state
-        m_context.State.Remove($"CTE_WORKING_{cteDef.Name}");
-        m_context.State.Remove($"CTE_SCHEMA_{cteDef.Name}");
-
-        if (recursionDepth >= MAX_RECURSION_DEPTH)
-        {
-            throw new InvalidOperationException(
-                $"Recursive CTE '{cteDef.Name}' exceeded maximum recursion depth of {MAX_RECURSION_DEPTH}");
-        }
-
-        // Cache the results for potential reuse
-        if (schema != null)
-        {
-            CacheCteResults(cteDef.Name, allRows, schema);
-        }
-
-        // Return in-memory iterator over all collected rows
-        var resultIterator = new IteratorInMemory(allRows, schema ?? []);
-        return WrapWithAlias(resultIterator, alias);
     }
 
     #endregion
@@ -313,11 +123,14 @@ public sealed partial class QueryPlanner
     }
 
     private static IReadOnlyList<WitSqlColumnInfo> RenameSchemaColumns(
-        IReadOnlyList<WitSqlColumnInfo> schema, 
-        IReadOnlyList<string> newNames)
+        IReadOnlyList<WitSqlColumnInfo> schema,
+        IReadOnlyList<string>? newNames)
     {
+        if (newNames == null || newNames.Count == 0)
+            return schema;
+
         var result = new List<WitSqlColumnInfo>(schema.Count);
-        
+
         for (int i = 0; i < schema.Count; i++)
         {
             var newName = i < newNames.Count ? newNames[i] : schema[i].Name;
@@ -329,7 +142,7 @@ public sealed partial class QueryPlanner
                 TableName = schema[i].TableName
             });
         }
-        
+
         return result;
     }
 

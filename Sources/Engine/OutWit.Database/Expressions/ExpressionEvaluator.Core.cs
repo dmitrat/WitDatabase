@@ -84,28 +84,22 @@ public sealed partial class ExpressionEvaluator
             if (row.TryGetValue(fullName, out var value))
                 return value;
             
-            // For correlated subqueries, also check the outer row with qualified name
-            if (m_context.OuterRow != null && m_context.OuterRow.Value.TryGetValue(fullName, out var outerValue))
-                return outerValue;
+            // For correlated subqueries, also check the rows around it with qualified name
+            for (var outer = m_context.Outer; outer != null; outer = outer.Parent)
+            {
+                if (outer.Row.TryGetValue(fullName, out var outerValue))
+                    return outerValue;
+            }
         }
 
         // Try to get by simple column name from current row
         if (row.TryGetValue(col.ColumnName, out var simpleValue))
             return simpleValue;
 
-        // For correlated subqueries, check the outer row
-        if (m_context.OuterRow != null)
+        // For correlated subqueries, try the simple name in the rows around it, the nearest first
+        for (var outer = m_context.Outer; outer != null; outer = outer.Parent)
         {
-            // Try with table alias if specified
-            if (col.TableName != null)
-            {
-                var fullName = $"{col.TableName}.{col.ColumnName}";
-                if (m_context.OuterRow.Value.TryGetValue(fullName, out var outerQualified))
-                    return outerQualified;
-            }
-            
-            // Try simple column name from outer row
-            if (m_context.OuterRow.Value.TryGetValue(col.ColumnName, out var outerSimple))
+            if (outer.Row.TryGetValue(col.ColumnName, out var outerSimple))
                 return outerSimple;
         }
 

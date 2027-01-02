@@ -1704,7 +1704,8 @@ asynchronous path for its writes; indexes need an asynchronous interface.
 
 ## 29. A recursive `WITH` takes two arms and ignores its own `LIMIT`
 
-> **OPEN.** Measured 2027-01-01.
+> **FIXED after 15.1.0.** Every query of the definition is read, and its `ORDER BY`, `LIMIT` and `OFFSET`; see
+> `WitSqlEngineCteScopeTests`. What follows is how it was. Measured 2027-01-01.
 
 ```sql
 WITH RECURSIVE C(N) AS (SELECT 1 UNION ALL SELECT N + 1 FROM C WHERE N < 4 LIMIT 2)
@@ -1768,6 +1769,48 @@ transaction: it goes past the place that makes a statement whole. The rows befor
 what it wrote is not committed by itself: it reaches the file with the next commit or when the database is closed.
 
 Begin a transaction around prepared statements. It is faster as well, because the file is written once.
+
+---
+
+## 33. A column with the name of a table that is not there is taken by its bare name
+
+> **OPEN.** Measured 2027-01-02.
+
+```sql
+SELECT Id FROM P WHERE y.Id = 1;                                        -- runs as P.Id = 1
+SELECT Id FROM P AS x WHERE EXISTS (SELECT 1 FROM C WHERE C.P = y.P);   -- true for every row of P
+```
+
+No table or alias is called `y`. PostgreSQL and SQLite refuse both. Here the name before the dot is looked for in
+the row and in every row around it, and when nobody has it, the column is looked for without it. In a subquery the
+nearest column of that name is the subquery's own, so a misspelled alias makes the condition true for every row. A
+column that is not there at all is refused.
+
+---
+
+## 34. An aggregate over a column of the query around it is worked out in the subquery
+
+> **OPEN.** Measured 2027-01-02.
+
+`SELECT (SELECT SUM(T.N) FROM T AS y) FROM T`: the standard, and SQLite with it, gives `SUM(T.N)` to the OUTER query,
+because nothing in it is the subquery's own. Here it is added up in the subquery, once for each of its rows. An
+aggregate with a column of the subquery in it is not affected.
+
+---
+
+## 35. The type of a column made by a subquery or a parameter is said to be text
+
+> **OPEN.** Measured 2027-01-02.
+
+The type of a result column is worked out from the query before a row is read. For a subquery and for a parameter it
+says "text", whatever the value is. The value itself is right. Two things follow: `GetFieldType` answers `string`, so a
+`DataTable` filled from the reader holds text; and a set operation with a number on the other side is refused:
+
+```sql
+SELECT Id FROM T UNION ALL SELECT (SELECT MAX(N) FROM T);   -- "UNION column type mismatch at position 1"
+```
+
+Write the type: `CAST((SELECT MAX(N) FROM T) AS BIGINT)`.
 
 ---
 

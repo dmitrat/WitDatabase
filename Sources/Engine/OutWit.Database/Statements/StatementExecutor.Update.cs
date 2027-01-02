@@ -7,6 +7,7 @@ using OutWit.Database.Parser.Expressions;
 using OutWit.Database.Parser.Schema.TableSources;
 using OutWit.Database.Parser.Schema.Types;
 using OutWit.Database.Parser.Statements;
+using OutWit.Database.Query;
 using OutWit.Database.Sql;
 using OutWit.Database.Types;
 using OutWit.Database.Values;
@@ -27,16 +28,21 @@ public sealed partial class StatementExecutor
 
         CheckAssignments(table, update.SetClauses);
 
-        // Try fast path for simple PK-based UPDATE (no FROM clause, no triggers, simple WHERE)
-        if (TryExecuteUpdateFastPath(update, table, out var fastResult))
+        // The two fast paths give a new value the row without the name of its table, and the second works
+        // it out between the writes.
+        if (!AssignsSubquery(update))
         {
-            return fastResult;
-        }
+            // Try fast path for simple PK-based UPDATE (no FROM clause, no triggers, simple WHERE)
+            if (TryExecuteUpdateFastPath(update, table, out var fastResult))
+            {
+                return fastResult;
+            }
 
-        // Try batch fast path for PK IN (...) pattern
-        if (TryExecuteUpdateBatchFastPath(update, table, out var batchResult))
-        {
-            return batchResult;
+            // Try batch fast path for PK IN (...) pattern
+            if (TryExecuteUpdateBatchFastPath(update, table, out var batchResult))
+            {
+                return batchResult;
+            }
         }
 
         // Try streaming path for bulk updates without BEFORE/INSTEAD OF triggers
@@ -215,7 +221,7 @@ public sealed partial class StatementExecutor
         // Handle RETURNING clause
         if (update.ReturningClause != null)
         {
-            var returningRow = BuildReturningRow(newRow, update.ReturningClause, table);
+            var returningRow = BuildReturningRow(newRow, update.ReturningClause, table, update.TableAlias);
             var schema = BuildReturningSchema(update.ReturningClause, table);
             result = new WitSqlResult(1, [returningRow], schema);
         }
@@ -391,7 +397,7 @@ public sealed partial class StatementExecutor
             // Handle RETURNING clause
             if (returningRows != null)
             {
-                var returningRow = BuildReturningRow(newRow, update.ReturningClause!, table);
+                var returningRow = BuildReturningRow(newRow, update.ReturningClause!, table, update.TableAlias);
                 returningRows.Add(returningRow);
             }
 
@@ -495,14 +501,21 @@ public sealed partial class StatementExecutor
     /// Core streaming UPDATE implementation.
     /// Updates rows immediately during iteration without accumulating.
     /// </summary>
+    /// <remarks>
+    /// New values with a subquery in them are worked out in the first pass, for a statement sees the tables
+    /// as they were before it: <c>SET N = (SELECT MAX(N) FROM T) + 1</c> gives every row the same number. In
+    /// 15.1.0 and before each row saw those written before it.
+    /// </remarks>
     private WitSqlResult ExecuteUpdateStreamingCore(
         WitSqlStatementUpdate update,
         DefinitionTable table,
         HashSet<string> setColumnNames)
     {
         // First pass: collect row IDs to update (minimal memory)
-        var rowIdsToUpdate = new List<long>();
-        
+        var rowsToUpdate = new List<(long RowId, WitSqlValue[]? Assigned)>();
+        var evaluator = new ExpressionEvaluator(m_context);
+        var assignsSubquery = AssignsSubquery(update);
+
         using (var iterator = CreateUpdateIterator(update))
         {
             iterator.Open();
@@ -511,11 +524,15 @@ public sealed partial class StatementExecutor
             while (iterator.MoveNext())
             {
                 var rowId = GetRowIdFromRow(iterator.Current, tableAlias, update.TableName);
-                rowIdsToUpdate.Add(rowId);
+                var assigned = assignsSubquery
+                    ? update.SetClauses.Select(clause => evaluator.Evaluate(clause.Value, iterator.Current)).ToArray()
+                    : null;
+
+                rowsToUpdate.Add((rowId, assigned));
             }
         }
 
-        if (rowIdsToUpdate.Count == 0)
+        if (rowsToUpdate.Count == 0)
         {
             m_context.LastChangesCount = 0;
             return new WitSqlResult(0);
@@ -530,11 +547,10 @@ public sealed partial class StatementExecutor
             update.TableName, TriggerEvent.Update, TriggerTime.After);
         bool hasAfterTriggers = afterTriggers.Any(trigger => trigger.WatchesAnyOf(setColumnNames));
 
-        var evaluator = new ExpressionEvaluator(m_context);
         int rowsAffected = 0;
 
         // Second pass: update rows by ID
-        foreach (var rowId in rowIdsToUpdate)
+        foreach (var (rowId, assigned) in rowsToUpdate)
         {
             var existingRow = m_context.Database.GetRowById(update.TableName, rowId);
             if (existingRow == null)
@@ -560,56 +576,25 @@ public sealed partial class StatementExecutor
             var modifiedColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             // Apply SET clauses
-            foreach (var setClause in update.SetClauses)
+            for (int clause = 0; clause < update.SetClauses.Count; clause++)
             {
-                for (int i = 0; i < dataColumnNames.Length; i++)
+                var setClause = update.SetClauses[clause];
+                var i = Array.FindIndex(dataColumnNames,
+                    name => name.Equals(setClause.ColumnName, StringComparison.OrdinalIgnoreCase));
+
+                var newValue = assigned?[clause] ?? evaluator.Evaluate(setClause.Value, existingRow.Value);
+                if (!newValues[i].Equals(newValue))
                 {
-                    if (dataColumnNames[i].Equals(setClause.ColumnName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        var newValue = evaluator.Evaluate(setClause.Value, existingRow.Value);
-                        if (!newValues[i].Equals(newValue))
-                        {
-                            newValues[i] = newValue;
-                            modifiedColumns.Add(setClause.ColumnName);
-                        }
-                        break;
-                    }
+                    newValues[i] = newValue;
+                    modifiedColumns.Add(setClause.ColumnName);
                 }
             }
 
-            // Handle ROWVERSION columns
-            foreach (var rowVersionCol in rowVersionColumns)
-            {
-                for (int i = 0; i < dataColumnNames.Length; i++)
-                {
-                    if (dataColumnNames[i].Equals(rowVersionCol.Name, StringComparison.OrdinalIgnoreCase))
-                    {
-                        newValues[i] = WitSqlValue.FromRowVersion(m_context.Database.GetNextRowVersion(table.Name));
-                        break;
-                    }
-                }
-            }
+            if (rowVersionColumns.Count > 0)
+                RenewRowVersions(table, newValues, dataColumnNames);
 
-            // Handle STORED computed columns
             if (storedComputedColumns.Count > 0)
-            {
-                var intermediateRow = new WitSqlRow(newValues, dataColumnNames);
-                foreach (var computedCol in storedComputedColumns)
-                {
-                    for (int i = 0; i < dataColumnNames.Length; i++)
-                    {
-                        if (dataColumnNames[i].Equals(computedCol.Name, StringComparison.OrdinalIgnoreCase))
-                        {
-                            if (computedCol.ResolveComputed() is not null)
-                            {
-                                var expr = computedCol.ResolveComputed()!;
-                                newValues[i] = evaluator.Evaluate(expr, intermediateRow);
-                            }
-                            break;
-                        }
-                    }
-                }
-            }
+                RecalculateStoredComputedColumns(table, newValues, dataColumnNames, evaluator);
 
             var newRow = new WitSqlRow(newValues, dataColumnNames);
 
@@ -652,6 +637,9 @@ public sealed partial class StatementExecutor
     /// </summary>
     private static HashSet<string> AssignedColumns(WitSqlStatementUpdate update) =>
         update.SetClauses.Select(clause => clause.ColumnName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    private static bool AssignsSubquery(WitSqlStatementUpdate update) =>
+        update.SetClauses.Any(clause => SubqueryReferences.AreIn(clause.Value));
 
     /// <summary>
     /// Optimized constraint validation for UPDATE fast path.
@@ -919,14 +907,16 @@ public sealed partial class StatementExecutor
         {
             // Check column = value pattern
             if (binary.Left is WitSqlExpressionColumnRef leftCol &&
-                leftCol.ColumnName.Equals(pkColumn.Name, StringComparison.OrdinalIgnoreCase))
+                leftCol.ColumnName.Equals(pkColumn.Name, StringComparison.OrdinalIgnoreCase) &&
+                !SubqueryReferences.NeedTheRow(binary.Right))
             {
                 return new PkCondition { ValueExpression = binary.Right };
             }
             
             // Check value = column pattern
             if (binary.Right is WitSqlExpressionColumnRef rightCol &&
-                rightCol.ColumnName.Equals(pkColumn.Name, StringComparison.OrdinalIgnoreCase))
+                rightCol.ColumnName.Equals(pkColumn.Name, StringComparison.OrdinalIgnoreCase) &&
+                !SubqueryReferences.NeedTheRow(binary.Left))
             {
                 return new PkCondition { ValueExpression = binary.Left };
             }
@@ -957,7 +947,7 @@ public sealed partial class StatementExecutor
         if (whereClause is WitSqlExpressionIn inExpr && !inExpr.IsNot)
         {
             // Only support value lists, not subqueries
-            if (inExpr.Values == null || inExpr.Subquery != null)
+            if (inExpr.Values == null || inExpr.Subquery != null || inExpr.Values.Any(SubqueryReferences.NeedTheRow))
                 return null;
 
             // Check if expression is PK column
@@ -1122,7 +1112,7 @@ public sealed partial class StatementExecutor
             // Collect RETURNING row
             if (returningRows != null)
             {
-                var returningRow = BuildReturningRow(newRow, update.ReturningClause!, table);
+                var returningRow = BuildReturningRow(newRow, update.ReturningClause!, table, update.TableAlias);
                 returningRows.Add(returningRow);
             }
 

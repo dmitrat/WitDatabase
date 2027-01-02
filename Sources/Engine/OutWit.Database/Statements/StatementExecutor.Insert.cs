@@ -4,6 +4,7 @@ using OutWit.Database.Parser.Expressions;
 using OutWit.Database.Parser.Schema.Clauses;
 using OutWit.Database.Parser.Schema.Types;
 using OutWit.Database.Parser.Statements;
+using OutWit.Database.Query;
 using OutWit.Database.Sql;
 using OutWit.Database.Types;
 using OutWit.Database.Values;
@@ -44,71 +45,53 @@ public sealed partial class StatementExecutor
         var needsConflictCheck = insert.ConflictResolution != ConflictResolutionType.None 
                                  || insert.OnConflict != null;
 
-        if (insert.Values != null)
+        var evaluator = new ExpressionEvaluator(m_context);
+
+        foreach (var given in ReadGivenRows(insert, table, evaluator))
         {
-            foreach (var valueRow in insert.Values)
+            var (row, rowId, generatedKeys) = BuildNewRow(table, insert.ColumnNames, given, evaluator);
+
+            // Handle conflict resolution only if needed
+            if (needsConflictCheck)
             {
-                // One for each row, so that a subquery sees the rows before it
-                var evaluator = new ExpressionEvaluator(m_context);
-                var noRow = new WitSqlRow([], []);
-                var given = valueRow.Select(value => evaluator.Evaluate(value, noRow)).ToArray();
-
-                var (row, rowId, generatedKeys) = BuildNewRow(table, insert.ColumnNames, given, evaluator);
-
-                // Handle conflict resolution only if needed
-                if (needsConflictCheck)
-                {
-                    var conflictResult = HandleConflictResolution(insert, table, ref row, ref rowId);
-                    if (conflictResult == ConflictResult.Skip)
-                        continue;
-                    if (conflictResult == ConflictResult.Updated)
-                    {
-                        rowsAffected++;
-                        if (returningRows != null)
-                        {
-                            var returningRow = BuildReturningRow(row, insert.ReturningClause!, table);
-                            returningRows.Add(returningRow);
-                        }
-                        continue;
-                    }
-                }
-
-                // Fire BEFORE INSERT triggers
-                WitSqlRow? newRow = row;
-                if (!FireTriggers(insert.TableName, TriggerEvent.Insert, TriggerTime.Before, null, ref newRow, null))
+                var conflictResult = HandleConflictResolution(insert, table, ref row, ref rowId);
+                if (conflictResult == ConflictResult.Skip)
                     continue;
-
-                row = newRow!.Value;
-
-                // Check for INSTEAD OF triggers
-                WitSqlRow? insteadOfRow = row;
-                if (FireInsteadOfTrigger(insert.TableName, TriggerEvent.Insert, null, ref insteadOfRow, null))
+                if (conflictResult == ConflictResult.Updated)
                 {
                     rowsAffected++;
+                    returningRows?.Add(BuildReturningRow(row, insert.ReturningClause!, table));
                     continue;
                 }
-
-                // Pass auto-generated columns to skip their UNIQUE validation
-                row = CoerceDeclaredScale(table, row);
-                ValidateConstraintsWithAutoGen(table, row, insert.TableName, generatedKeys);
-                m_context.Database.InsertRow(insert.TableName, row);
-                lastRowId = rowId;
-                rowsAffected++;
-
-                if (returningRows != null)
-                {
-                    var returningRow = BuildReturningRow(row, insert.ReturningClause!, table);
-                    returningRows.Add(returningRow);
-                }
-
-                // Fire AFTER INSERT triggers
-                WitSqlRow? afterRow = row;
-                FireTriggers(insert.TableName, TriggerEvent.Insert, TriggerTime.After, null, ref afterRow, null);
             }
-        }
-        else if (insert.SelectSource != null)
-        {
-            (rowsAffected, lastRowId) = ExecuteInsertFromSelect(insert, table, returningRows);
+
+            // Fire BEFORE INSERT triggers
+            WitSqlRow? newRow = row;
+            if (!FireTriggers(insert.TableName, TriggerEvent.Insert, TriggerTime.Before, null, ref newRow, null))
+                continue;
+
+            row = newRow!.Value;
+
+            // Check for INSTEAD OF triggers
+            WitSqlRow? insteadOfRow = row;
+            if (FireInsteadOfTrigger(insert.TableName, TriggerEvent.Insert, null, ref insteadOfRow, null))
+            {
+                rowsAffected++;
+                continue;
+            }
+
+            // Pass auto-generated columns to skip their UNIQUE validation
+            row = CoerceDeclaredScale(table, row);
+            ValidateConstraintsWithAutoGen(table, row, insert.TableName, generatedKeys);
+            m_context.Database.InsertRow(insert.TableName, row);
+            lastRowId = rowId;
+            rowsAffected++;
+
+            returningRows?.Add(BuildReturningRow(row, insert.ReturningClause!, table));
+
+            // Fire AFTER INSERT triggers
+            WitSqlRow? afterRow = row;
+            FireTriggers(insert.TableName, TriggerEvent.Insert, TriggerTime.After, null, ref afterRow, null);
         }
 
         m_context.LastInsertRowId = lastRowId;
@@ -123,66 +106,60 @@ public sealed partial class StatementExecutor
         return new WitSqlResult(rowsAffected);
     }
 
-    private (int RowsAffected, long LastRowId) ExecuteInsertFromSelect(
+    /// <summary>
+    /// Reads the values an INSERT gives, row by row: those it lists, or those of its query.
+    /// </summary>
+    /// <remarks>
+    /// A statement sees the tables as they were before it, so what may read a table that the statement
+    /// writes is read to the end first. In 15.1.0 and before <c>INSERT INTO T SELECT ... WHERE X NOT IN
+    /// (SELECT Y FROM T)</c> left out rows because of the ones it had just written.
+    /// </remarks>
+    private IEnumerable<IReadOnlyList<WitSqlValue>> ReadGivenRows(
         WitSqlStatementInsert insert,
         DefinitionTable table,
-        List<WitSqlRow>? returningRows)
+        ExpressionEvaluator evaluator)
     {
-        var iterator = m_planner.Plan(insert.SelectSource!);
+        if (insert.Values != null)
+        {
+            var noRow = new WitSqlRow([], []);
+
+            return insert.Values
+                .Select(row => row.Select(value => evaluator.Evaluate(value, noRow)).ToArray())
+                .ToList();
+        }
+
+        if (insert.SelectSource == null)
+            return [];
+
+        var rows = ReadSelectedRows(insert, table);
+
+        return MayReadWhatIsWritten(insert, table) ? rows.ToList() : rows;
+    }
+
+    private IEnumerable<IReadOnlyList<WitSqlValue>> ReadSelectedRows(WitSqlStatementInsert insert, DefinitionTable table)
+    {
+        using var iterator = m_planner.Plan(insert.SelectSource!);
         iterator.Open();
 
-        int rowsAffected = 0;
-        long lastRowId = 0;
-        var evaluator = new ExpressionEvaluator(m_context);
+        CheckInsertCount(table, insert.ColumnNames, iterator.Schema.Count);
 
-        try
-        {
-            CheckInsertCount(table, insert.ColumnNames, iterator.Schema.Count);
+        while (iterator.MoveNext())
+            yield return iterator.Current.Values.ToArray();
+    }
 
-            while (iterator.MoveNext())
-            {
-                var (row, rowId, generatedKeys) = BuildNewRow(
-                    table, insert.ColumnNames, iterator.Current.Values, evaluator);
-
-                // Fire BEFORE INSERT triggers
-                WitSqlRow? newRow = row;
-                if (!FireTriggers(insert.TableName, TriggerEvent.Insert, TriggerTime.Before, null, ref newRow, null))
-                    continue;
-
-                row = newRow!.Value;
-
-                // Check for INSTEAD OF triggers
-                WitSqlRow? insteadOfRow = row;
-                if (FireInsteadOfTrigger(insert.TableName, TriggerEvent.Insert, null, ref insteadOfRow, null))
-                {
-                    rowsAffected++;
-                    continue;
-                }
-
-                row = CoerceDeclaredScale(table, row);
-                ValidateConstraintsWithAutoGen(table, row, insert.TableName, generatedKeys);
-                m_context.Database.InsertRow(insert.TableName, row);
-                lastRowId = rowId;
-                rowsAffected++;
-
-                // Collect RETURNING row
-                if (returningRows != null && insert.ReturningClause != null)
-                {
-                    var returningRow = BuildReturningRow(row, insert.ReturningClause, table);
-                    returningRows.Add(returningRow);
-                }
-
-                // Fire AFTER INSERT triggers
-                WitSqlRow? afterRow = row;
-                FireTriggers(insert.TableName, TriggerEvent.Insert, TriggerTime.After, null, ref afterRow, null);
-            }
-        }
-        finally
-        {
-            iterator.Dispose();
-        }
-
-        return (rowsAffected, lastRowId);
+    /// <summary>
+    /// Says whether the query of an INSERT may come upon rows that the same statement has written: it reads
+    /// the table or a view, or the statement may write other tables too, by a trigger or by the foreign keys
+    /// of a row it replaces.
+    /// </summary>
+    private bool MayReadWhatIsWritten(WitSqlStatementInsert insert, DefinitionTable table)
+    {
+        return insert.ConflictResolution != ConflictResolutionType.None
+               || insert.OnConflict != null
+               || Enum.GetValues<TriggerTime>()
+                   .Any(time => m_context.Database.GetTriggersForTable(table.Name, TriggerEvent.Insert, time).Any())
+               || SubqueryReferences.TablesOf(insert.SelectSource!)
+                   .Any(name => name.Equals(table.Name, StringComparison.OrdinalIgnoreCase) || m_context.Database.GetView(name) != null);
     }
 
     #endregion
@@ -251,13 +228,16 @@ public sealed partial class StatementExecutor
                 // (it may reference EXCLUDED.column)
                 m_context.ExcludedRow = row;
 
+                var askedRow = NameForSubqueries(existingRow!.Value,
+                    insert.OnConflict.UpdateClauses!.Select(clause => clause.Value).Append(insert.OnConflict.WhereClause), table.Name);
+
                 try
                 {
                     // Check WHERE clause if present
                     if (insert.OnConflict.WhereClause != null)
                     {
                         var evaluator = new ExpressionEvaluator(m_context);
-                        var whereResult = evaluator.Evaluate(insert.OnConflict.WhereClause, existingRow!.Value);
+                        var whereResult = evaluator.Evaluate(insert.OnConflict.WhereClause, askedRow);
                         if (!whereResult.IsTrue)
                         {
                             return ConflictResult.Skip;
@@ -265,7 +245,7 @@ public sealed partial class StatementExecutor
                     }
 
                     // Execute UPDATE with SET clauses
-                    row = ExecuteUpsertUpdate(table, existingRowId.Value, existingRow!.Value, row, insert.OnConflict.UpdateClauses!);
+                    row = ExecuteUpsertUpdate(table, existingRowId.Value, existingRow.Value, askedRow, insert.OnConflict.UpdateClauses!);
                     rowId = existingRowId.Value;
                     return ConflictResult.Updated;
                 }
@@ -410,7 +390,7 @@ public sealed partial class StatementExecutor
     /// Executes the UPDATE part of an upsert operation.
     /// Note: ExcludedRow must be set in context before calling this method.
     /// </summary>
-    private WitSqlRow ExecuteUpsertUpdate(DefinitionTable table, long rowId, WitSqlRow existingRow, WitSqlRow newRow, IReadOnlyList<ClauseSet> updateClauses)
+    private WitSqlRow ExecuteUpsertUpdate(DefinitionTable table, long rowId, WitSqlRow existingRow, WitSqlRow askedRow, IReadOnlyList<ClauseSet> updateClauses)
     {
         var evaluator = new ExpressionEvaluator(m_context);
         var newValues = existingRow.Values.ToArray();
@@ -423,7 +403,7 @@ public sealed partial class StatementExecutor
             {
                 if (columnNames[i].Equals(setClause.ColumnName, StringComparison.OrdinalIgnoreCase))
                 {
-                    newValues[i] = evaluator.Evaluate(setClause.Value, existingRow);
+                    newValues[i] = evaluator.Evaluate(setClause.Value, askedRow);
                     break;
                 }
             }

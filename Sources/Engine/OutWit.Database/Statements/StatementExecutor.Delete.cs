@@ -140,7 +140,7 @@ public sealed partial class StatementExecutor
         List<WitSqlRow>? returningRows = null;
         if (delete.ReturningClause != null)
         {
-            var returningRow = BuildReturningRow(oldRow, delete.ReturningClause, table);
+            var returningRow = BuildReturningRow(oldRow, delete.ReturningClause, table, delete.TableAlias);
             returningRows = [returningRow];
         }
 
@@ -239,7 +239,7 @@ public sealed partial class StatementExecutor
             // Handle RETURNING clause
             if (returningRows != null)
             {
-                var returningRow = BuildReturningRow(oldRow, delete.ReturningClause!, table);
+                var returningRow = BuildReturningRow(oldRow, delete.ReturningClause!, table, delete.TableAlias);
                 returningRows.Add(returningRow);
             }
 
@@ -318,7 +318,7 @@ public sealed partial class StatementExecutor
             // among those asked for, so it still counts.
             if (mayBeTakenAlong && !m_context.Database.GetRowById(delete.TableName, rowId).HasValue)
             {
-                returningRows?.Add(BuildReturningRow(oldRow, delete.ReturningClause!, table));
+                returningRows?.Add(BuildReturningRow(oldRow, delete.ReturningClause!, table, delete.TableAlias));
                 rowsAffected++;
                 continue;
             }
@@ -342,7 +342,7 @@ public sealed partial class StatementExecutor
             // Collect RETURNING row before deletion
             if (returningRows != null)
             {
-                var returningRow = BuildReturningRow(oldRow, delete.ReturningClause!, table);
+                var returningRow = BuildReturningRow(oldRow, delete.ReturningClause!, table, delete.TableAlias);
                 returningRows.Add(returningRow);
             }
 

@@ -82,7 +82,7 @@ public sealed partial class QueryPlanner
         var carried = (orderByClause ?? [])
             .Select(item => item.Expression)
             .OfType<WitSqlExpression>()
-            .Where(expression => WitSqlNodes.SelfAndDescendants(expression)
+            .Where(expression => SubqueryReferences.AreIn(expression) || WitSqlNodes.SelfAndDescendants(expression)
                 .OfType<WitSqlExpressionFunctionCall>()
                 .Any(call => IsAggregateFunction(call) && call.Over is null && MatchSelectItem(call, selectList) < 0))
             .Select(expression => new ClauseSelectItem { Expression = expression })
@@ -129,7 +129,7 @@ public sealed partial class QueryPlanner
 
     private static bool NeedsSources(WitSqlExpression expression, HashSet<string> names)
     {
-        return WitSqlNodes.SelfAndDescendants(expression).Any(node => node switch
+        return SubqueryReferences.AreIn(expression) || WitSqlNodes.SelfAndDescendants(expression).Any(node => node switch
         {
             // The result has its columns without the names of the tables
             WitSqlExpressionColumnRef column => column.TableName is not null || !names.Contains(column.ColumnName),

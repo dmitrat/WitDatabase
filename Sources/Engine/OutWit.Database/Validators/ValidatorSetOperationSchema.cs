@@ -24,12 +24,7 @@ internal static class ValidatorSetOperationSchema
         if (leftSchema.Count == 0 || rightSchema.Count == 0)
             return;
 
-        if (leftSchema.Count != rightSchema.Count)
-        {
-            throw new InvalidOperationException(
-                $"{operationName} requires both sides to have the same number of columns. " +
-                $"Left has {leftSchema.Count} columns, right has {rightSchema.Count} columns.");
-        }
+        ValidateColumnCount(leftSchema, rightSchema, operationName);
 
         // SQL standard requires that column types be compatible
         for (int i = 0; i < leftSchema.Count; i++)
@@ -53,6 +48,26 @@ internal static class ValidatorSetOperationSchema
     /// <param name="left">First type to check.</param>
     /// <param name="right">Second type to check.</param>
     /// <returns>True if types are compatible, false otherwise.</returns>
+    /// <summary>
+    /// Validates that two schemas have the same number of columns.
+    /// </summary>
+    /// <param name="leftSchema">Schema of the left iterator.</param>
+    /// <param name="rightSchema">Schema of the right iterator.</param>
+    /// <param name="operationName">Name of the operation for error messages (e.g., "UNION", "INTERSECT").</param>
+    /// <exception cref="InvalidOperationException">Thrown when the numbers differ.</exception>
+    public static void ValidateColumnCount(
+        IReadOnlyList<WitSqlColumnInfo> leftSchema,
+        IReadOnlyList<WitSqlColumnInfo> rightSchema,
+        string operationName)
+    {
+        if (leftSchema.Count != rightSchema.Count)
+        {
+            throw new InvalidOperationException(
+                $"{operationName} requires both sides to have the same number of columns. " +
+                $"Left has {leftSchema.Count} columns, right has {rightSchema.Count} columns.");
+        }
+    }
+
     private static bool IsTypeCompatible(WitSqlType left, WitSqlType right)
     {
         // Same types are always compatible

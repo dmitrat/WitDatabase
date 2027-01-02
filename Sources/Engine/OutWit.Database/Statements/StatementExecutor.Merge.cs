@@ -83,9 +83,8 @@ public sealed partial class StatementExecutor
         try
         {
             // Process each source row
-            while (sourceIterator.MoveNext())
+            foreach (var sourceRow in ReadMergeSource(merge, sourceIterator))
             {
-                var sourceRow = sourceIterator.Current;
 
                 // Find matching row in target table
                 var (matchedRowId, matchedTargetRow) = FindMatchingTargetRow(
@@ -131,6 +130,26 @@ public sealed partial class StatementExecutor
 
         m_context.LastChangesCount = rowsAffected;
         return new WitSqlResult(rowsAffected);
+    }
+
+    /// <summary>
+    /// Reads the source rows of a MERGE. They are taken one after another, and a row may match what the one
+    /// before it has written; the source itself is read as it was before the statement, so a query, which
+    /// may read the target, is read to the end first.
+    /// </summary>
+    private static IEnumerable<WitSqlRow> ReadMergeSource(WitSqlStatementMerge merge, IResultIterator source)
+    {
+        var rows = Rows();
+
+        return merge.SourceSelect != null || merge.TargetTable.Equals(merge.SourceTable, StringComparison.OrdinalIgnoreCase)
+            ? rows.ToList()
+            : rows;
+
+        IEnumerable<WitSqlRow> Rows()
+        {
+            while (source.MoveNext())
+                yield return source.Current;
+        }
     }
 
     /// <summary>

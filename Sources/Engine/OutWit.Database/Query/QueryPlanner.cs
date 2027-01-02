@@ -64,9 +64,16 @@ public sealed partial class QueryPlanner
     /// <returns>The root iterator of the query plan.</returns>
     public IResultIterator Plan(WitSqlStatementSelect select)
     {
-        // Register CTE definitions if present
-        RegisterCteDefinitions(select);
+        return select.CteDefinitions is { Count: > 0 }
+            ? PlanInScope(CreateCteScope(select), () => PlanSetExpression(select))
+            : PlanSetExpression(select);
+    }
 
+    /// <summary>
+    /// Plans a query, its set operations and what follows them, the names of its <c>WITH</c> being in force.
+    /// </summary>
+    private IResultIterator PlanSetExpression(WitSqlStatementSelect select)
+    {
         // A trailing ORDER BY, LIMIT and OFFSET belong to the WHOLE set expression, not to the arm
         // they are written after - there is no way to attach one to an arm without parentheses. They
         // were applied inside the branch below and the union was then wrapped around them, so a
@@ -204,8 +211,8 @@ public sealed partial class QueryPlanner
         if (select.FromClause[0] is not TableSourceSimple simpleTable)
             return false;
 
-        // Check no CTEs are defined (they might affect the table)
-        if (select.CteDefinitions is { Count: > 0 })
+        // Check the name is not that of a query of a WITH
+        if (IsCte(simpleTable.TableName))
             return false;
 
         // Get the table name
@@ -301,8 +308,8 @@ public sealed partial class QueryPlanner
         if (select.FromClause[0] is not TableSourceSimple simpleTable)
             return false;
 
-        // Check no CTEs are defined
-        if (select.CteDefinitions is { Count: > 0 })
+        // Check the name is not that of a query of a WITH
+        if (IsCte(simpleTable.TableName))
             return false;
 
         var tableName = simpleTable.TableName;

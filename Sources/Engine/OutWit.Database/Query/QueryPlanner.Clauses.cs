@@ -540,6 +540,13 @@ public sealed partial class QueryPlanner
     /// </remarks>
     private static int MatchSelectItem(WitSqlExpression expr, IReadOnlyList<ClauseSelectItem> selectList)
     {
+        // One that was carried here for this very clause, whatever it is made of
+        for (var i = 0; i < selectList.Count; i++)
+        {
+            if (ReferenceEquals(selectList[i].Expression, expr))
+                return i;
+        }
+
         var text = Render(expr);
 
         if (text == null)

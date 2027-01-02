@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+### A subquery reads the rows around it, and a statement the tables before it
+
+- **A subquery in an `UPDATE` or a `DELETE` reads the row that is changed.** In `DELETE FROM A WHERE EXISTS (SELECT 1 FROM B
+  WHERE B.Id = A.Id)` the name `A.Id` was taken for the `Id` of `B`, and the condition compared `B` with itself: it held for
+  every row, and **the table was emptied**. With `NOT EXISTS` no row went. `UPDATE A SET N = (SELECT N FROM B WHERE B.Id =
+  A.Id)` gave every row the same value, or was refused because the subquery gave more than one. An alias made no difference.
+  `DO UPDATE` and `RETURNING` were the same.
+- **A condition on a key with a subquery about the row finds its rows**: `DELETE FROM T WHERE Id = (SELECT MAX(q.Id) FROM T
+  AS q WHERE q.G = T.G)`. The value was worked out once for the whole table, in a `SELECT` too.
+- **A subquery inside a subquery reads the outermost row.** It knew the nearest one alone, and a name of the one behind it
+  was taken for a column of its own.
+- **`HAVING` and `ORDER BY` of a grouped query take subqueries about the key of the group.**
+- **A statement does not see what it writes itself**, as in PostgreSQL: `UPDATE A SET N = (SELECT MAX(N) FROM A) + 1` gives
+  every row the same number, and `INSERT INTO A SELECT ... WHERE NOT EXISTS (SELECT ... FROM A)` does not stop after its
+  first row. Each row saw those written before it. A `MERGE` goes row by row as before, but reads its source first.
+- **`INSERT OR IGNORE`, `INSERT OR REPLACE` and `ON CONFLICT` work with `INSERT ... SELECT`.** They were passed over, and the
+  statement failed at the first conflict.
+- **`SELECT COALESCE(SUM(N), 0)` over no rows is 0.** An expression made of an aggregate was `NULL` there, whatever it was:
+  `COUNT(*) + 1`, `CASE WHEN MAX(N) IS NULL ...`. An aggregate by itself was right.
+
+**If an `UPDATE` or a `DELETE` with a subquery about its own row ran in 15.1.0 or before**, or an `INSERT` or an `UPDATE` with
+a subquery over the table it writes, look at what it left in the table. A `SELECT` with such a subquery one level deep was
+right.
+
+### The names of a `WITH` hold where it stands
+
+- **A subquery may have a `WITH`**, also one that is evaluated for every row, and so may a view that is read twice in one
+  query or beside a `WITH` of the same name. They were refused with "Duplicate CTE name".
+- **A view reads the tables it was made over.** Over a table `T` it read the `T` of the query around it: `WITH T AS (...)
+  SELECT * FROM ViewOverT` gave wrong rows.
+- **`WITH T AS (SELECT * FROM T WHERE ...)` reads the table `T`.** It ended the process with a stack overflow. Two queries of a
+  `WITH` that wait for each other are refused.
+- **`SELECT COUNT(*) FROM T` in a subquery counts the rows of the `WITH` called `T`**, and not those of the table.
+- **A recursive query needs no list of columns**, may have several queries on either side, `UNION` instead of `UNION ALL`, a
+  `WITH`, an `ORDER BY` and a `LIMIT` of its own, and may stand beside queries that are not recursive. What is not supported is
+  refused instead of being passed over.
+
+`ContextExecution.CteDefinitions` and `CteCache` are gone: there is no single list of such names.
+
 ### `DROP CONSTRAINT` leaves what it does not name
 
 - **Dropping a `UNIQUE` leaves the other unique constraints and indexes over the same columns.** Every unique index over

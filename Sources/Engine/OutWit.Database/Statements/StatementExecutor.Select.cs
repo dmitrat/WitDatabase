@@ -221,23 +221,7 @@ public sealed partial class StatementExecutor
         var iterator = m_planner.Plan(select);
         iterator.Open();
 
-        // Create cleanup action for CTE state
-        var context = m_context;
-        Action cleanupAction = () =>
-        {
-            context.CteDefinitions.Clear();
-            context.CteCache.Clear();
-
-            var keysToRemove = context.State.Keys
-                .Where(k => k.StartsWith("CTE_"))
-                .ToList();
-            foreach (var key in keysToRemove)
-            {
-                context.State.Remove(key);
-            }
-        };
-
-        return new WitSqlResult(iterator, cleanupAction);
+        return new WitSqlResult(iterator);
     }
 
     #endregion

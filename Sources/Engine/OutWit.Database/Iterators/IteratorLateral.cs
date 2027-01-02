@@ -16,7 +16,7 @@ namespace OutWit.Database.Iterators;
 /// This is <c>LATERAL</c> and <c>CROSS</c>/<c>OUTER APPLY</c> - one capability with two spellings,
 /// both drop-in targets have it, and the correlation machinery already existed: a subquery in
 /// <c>EXISTS</c>, in <c>IN</c> or in a scalar position is planned with
-/// <c>ContextExecution.OuterRow</c> set, and column resolution falls back to it. All this does is
+/// <c>ContextExecution.Outer</c> set, and column resolution falls back to it. All this does is
 /// reach the same mechanism from a table source.
 /// </para>
 /// <para>
@@ -145,8 +145,8 @@ public sealed class IteratorLateral : IteratorBase
 
     private void OpenRight()
     {
-        var saved = m_context.OuterRow;
-        m_context.OuterRow = m_outerRow;
+        var saved = m_context.Outer;
+        m_context.Outer = new ContextOuterRow(m_outerRow, saved);
 
         try
         {
@@ -155,14 +155,14 @@ public sealed class IteratorLateral : IteratorBase
         }
         finally
         {
-            m_context.OuterRow = saved;
+            m_context.Outer = saved;
         }
     }
 
     private bool MoveRight()
     {
-        var saved = m_context.OuterRow;
-        m_context.OuterRow = m_outerRow;
+        var saved = m_context.Outer;
+        m_context.Outer = new ContextOuterRow(m_outerRow, saved);
 
         try
         {
@@ -175,7 +175,7 @@ public sealed class IteratorLateral : IteratorBase
         }
         finally
         {
-            m_context.OuterRow = saved;
+            m_context.Outer = saved;
         }
     }
 
@@ -187,7 +187,7 @@ public sealed class IteratorLateral : IteratorBase
 
     private IReadOnlyList<WitSqlColumnInfo> RightSchema()
     {
-        var saved = m_context.OuterRow;
+        var saved = m_context.Outer;
 
         try
         {
@@ -215,7 +215,7 @@ public sealed class IteratorLateral : IteratorBase
         }
         finally
         {
-            m_context.OuterRow = saved;
+            m_context.Outer = saved;
         }
     }
 

@@ -1087,6 +1087,17 @@ WITH RECURSIVE CategoryTree (Id, Name, ParentId, Level) AS (
 SELECT * FROM CategoryTree ORDER BY Level, Name;
 ```
 
+**Where a name holds.** A name holds in the query its `WITH` stands in and in everything inside of it, subqueries
+included, and hides a table or a view of the same name there. A subquery may have a `WITH` of its own, whose names hide
+those around it. The body of a view does not see the names of the query that reads the view. Without `RECURSIVE` a query
+does not see itself, so `WITH Orders AS (SELECT * FROM Orders WHERE Status = 'active')` reads the table.
+
+**Recursive queries.** The definition starts with one or more queries that do not read its name, and goes on with one or
+more that do, all of them after `UNION ALL` or all after `UNION`. They are read step by step, each time with the rows of
+the step before, until a step gives nothing; after `UNION` a row that was there before does not count. The columns are
+called as in the first query, unless a list follows the name. A `LIMIT` of the definition ends the recursion; with an
+`ORDER BY` all rows are made first and sorted. More than 1,000 steps are refused.
+
 ---
 
 ## 7. Window Functions
@@ -1976,6 +1987,22 @@ WHERE condition;
 ---
 
 ## 18. Subquery Operators
+
+A subquery may name the columns of every query around it, and of the row an `UPDATE`, a `DELETE`, a `RETURNING` or a `DO
+UPDATE` is about, by the name of the table or by its alias:
+
+```sql
+UPDATE Customers
+SET Total = (SELECT SUM(o.Amount) FROM Orders o WHERE o.CustomerId = Customers.Id);
+```
+
+A bare name is a column of the subquery first and of the nearest query around it after that, so write the table's name
+wherever both have such a column.
+
+**A statement reads the tables as they were before it.** `UPDATE T SET N = (SELECT MAX(N) FROM T) + 1` gives every row the
+same number, and an `INSERT ... SELECT` does not meet its own rows. What a trigger writes meanwhile is seen by the
+statements of triggers. A `MERGE` reads its source first and then goes row by row: a row it writes may be matched by the
+next row of the source.
 
 ### 18.1 EXISTS
 

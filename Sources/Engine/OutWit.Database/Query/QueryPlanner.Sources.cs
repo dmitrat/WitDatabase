@@ -203,39 +203,9 @@ public sealed partial class QueryPlanner
             return CreateInformationSchemaIterator(simple);
         }
 
-        // Then check if it's a CTE reference
-        var cteDef = TryGetCteDefinition(simple.TableName);
-        if (cteDef != null)
-        {
-            // Check if this is a recursive CTE and we have a working table
-            if (IsRecursiveCte(simple.TableName))
-            {
-                var workingTable = GetRecursiveWorkingTable(simple.TableName);
-                if (workingTable != null)
-                {
-                    // Use the working table for recursive iteration with proper schema
-                    var schema = GetRecursiveWorkingTableSchema(simple.TableName);
-                    var inMemoryIterator = schema != null
-                        ? new IteratorInMemory(workingTable, schema)
-                        : new IteratorInMemory(workingTable);
-                    return WrapWithAlias(inMemoryIterator, simple.Alias ?? simple.TableName);
-                }
-                
-                // First access to recursive CTE - execute it fully
-                return CreateRecursiveCteIterator(cteDef, simple.Alias ?? simple.TableName);
-            }
-            
-            // For non-recursive CTEs, check if we have cached results
-            var cached = TryGetCachedCte(simple.TableName);
-            if (cached != null)
-            {
-                // Use cached results
-                var cachedIterator = new IteratorInMemory(cached.Rows, cached.Schema);
-                return WrapWithAlias(cachedIterator, simple.Alias ?? simple.TableName);
-            }
-            
-            return CreateCteIterator(cteDef, simple.Alias ?? simple.TableName);
-        }
+        // Then check if it's the name of a query of a WITH
+        if (m_context.Ctes?.Find(simple.TableName) is { } scope)
+            return CreateCteIterator(scope, simple.TableName, simple.Alias ?? simple.TableName);
 
         // Then check if it's a view
         var view = m_context.Database.GetView(simple.TableName);
@@ -256,8 +226,8 @@ public sealed partial class QueryPlanner
     {
         var viewSelect = view.ResolveQuery();
 
-        // Recursively plan the view query
-        var viewIterator = Plan(viewSelect);
+        // A view reads what it read when it was made, whatever the query around it calls its own
+        var viewIterator = m_context.Ctes == null ? Plan(viewSelect) : PlanInScope(null, () => Plan(viewSelect));
         return WrapWithAlias(viewIterator, alias);
     }
 
