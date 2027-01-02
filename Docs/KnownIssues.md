@@ -1827,6 +1827,16 @@ An index by the side is used: `CREATE UNIQUE INDEX IX_T_Id ON T (Id)`.
 
 ---
 
+## 37. A subquery is worked out anew for every row, also when it does not depend on it
+
+> **OPEN.** Measured 2027-01-02. The answers are right; it is a question of speed.
+
+`SELECT Id FROM T WHERE N IN (SELECT N FROM S)` and `SELECT Id, (SELECT MAX(N) FROM T) FROM T` read the table of the subquery once
+for every row. A thousand rows beside a thousand take a third of a second, and one such subquery inside another multiplies
+it. Ask for the value once and give it as a parameter, or join: `FROM T JOIN (SELECT DISTINCT N FROM S) AS s ON s.N = T.N`.
+
+---
+
 ## Verifying a fix
 
 WitAnalytics is a ready-made regression harness: its stats test fixture runs the
