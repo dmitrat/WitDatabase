@@ -15,6 +15,19 @@ namespace OutWit.Database.Definitions
     [MemoryPackable]
     public sealed partial class DefinitionIndex : ModelBase
     {
+        #region Constants
+
+        /// <summary>
+        /// The form in which this version writes the keys of an index.
+        /// </summary>
+        /// <remarks>
+        /// 1 is what versions after 15.1.0 write: a <c>DECIMAL</c>, a <c>GUID</c> and a floating-point number are written so
+        /// that bytes sort as values do and one value has one key.
+        /// </remarks>
+        public const int CURRENT_KEY_FORMAT = 1;
+
+        #endregion
+
         #region Model Base
 
         public override bool Is(ModelBase modelBase, double tolerance = 1E-07)
@@ -33,7 +46,8 @@ namespace OutWit.Database.Definitions
                 && ExpressionsAre(other)
                 && ExpressionColumns.Is(other.ExpressionColumns)
                 && IncludeColumns.Is(other.IncludeColumns)
-                && ColumnDescending.Is(other.ColumnDescending);
+                && ColumnDescending.Is(other.ColumnDescending)
+                && KeyFormat.Is(other.KeyFormat);
         }
 
         /// <summary>
@@ -80,7 +94,8 @@ namespace OutWit.Database.Definitions
                 Expressions = Expressions?.Select(e => e?.Clone() as WitSqlExpression).ToList(),
                 ExpressionColumns = ExpressionColumns?.ToArray(),
                 IncludeColumns = IncludeColumns?.ToArray(),
-                ColumnDescending = ColumnDescending?.ToArray()
+                ColumnDescending = ColumnDescending?.ToArray(),
+                KeyFormat = KeyFormat
             };
         }
 
@@ -186,6 +201,40 @@ namespace OutWit.Database.Definitions
                 names.UnionWith(WitSqlColumnReferences.Collect(ResolveColumnExpression(i)));
 
             return m_referencedColumns = names;
+        }
+
+        /// <summary>
+        /// Whether every row of the table that has a value in the first column of this index is in it.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// <b>A row is left out of an index when any of its columns is NULL there, not only the
+        /// first.</b> So an index on <c>(Placed, CustomerId)</c> holds no order without a customer, and a
+        /// question about <c>Placed</c> alone that is answered from it loses those orders. A partial
+        /// index holds only the rows of its condition.
+        /// </para>
+        /// <para>
+        /// An equality on every column may use the index whatever this says: a NULL equals nothing.
+        /// </para>
+        /// </remarks>
+        /// <param name="table">The table the index belongs to.</param>
+        /// <returns>True when a range of the first column, its least or its greatest value may be read from the index.</returns>
+        public bool HoldsEveryRowWithFirstColumn(DefinitionTable table)
+        {
+            if (IsFiltered)
+                return false;
+
+            for (var i = 1; i < Columns.Count; i++)
+            {
+                if (ResolveColumnExpression(i) is not null)
+                    return false;
+
+                // Nor is a column of the primary key an exception: NULL is accepted there.
+                if (table.GetColumn(Columns[i]) is not { Nullable: false })
+                    return false;
+            }
+
+            return true;
         }
 
         private bool ExpressionsAre(DefinitionIndex other)
@@ -302,6 +351,18 @@ namespace OutWit.Database.Definitions
         /// </summary>
         [MemoryPackOrder(11)]
         public IReadOnlyList<WitSqlExpression?>? Expressions { get; init; }
+
+        /// <summary>
+        /// The form in which the keys of this index were written; see <see cref="CURRENT_KEY_FORMAT"/>.
+        /// </summary>
+        /// <remarks>
+        /// A file written by 15.1.0 or before has no such member and reads as 0, and the engine writes those
+        /// indexes anew when it opens the database. An older version cannot read a catalogue that holds
+        /// this member and refuses the file. That is wanted: it would look for its own keys, find
+        /// nothing, and add keys of the old form between the new ones.
+        /// </remarks>
+        [MemoryPackOrder(12)]
+        public int KeyFormat { get; init; } = CURRENT_KEY_FORMAT;
 
         /// <summary>
         /// Gets whether this is a partial/filtered index.

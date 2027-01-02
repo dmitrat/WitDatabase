@@ -78,34 +78,49 @@ public sealed partial class QueryPlanner
                 continue;
             }
 
+            // A qualified star names one table, by its alias where it has one
+            if (item.TableName is { } table && !sourceSchema.Any(column => IsOf(column, table)))
+                throw new InvalidOperationException($"Table '{table}' of '{table}.*' not found in FROM");
+
             foreach (var column in sourceSchema)
             {
                 // The internal row id is on every scanned row and is not part of any result.
                 if (IteratorExcludeInternal.IsInternalColumn(column.Name))
                     continue;
 
-                // A qualified star names one table. A joined row carries its columns both bare and
-                // qualified, so matching the prefix is what keeps `t.*` to that table's half - and
-                // an unqualified star takes the bare names only, or every column would appear twice.
-                if (item.TableName is { } table)
-                {
-                    if (!column.Name.StartsWith($"{table}.", StringComparison.OrdinalIgnoreCase))
-                        continue;
-                }
-                else if (column.Name.Contains('.'))
-                {
+                if (item.TableName is not null && !IsOf(column, item.TableName))
                     continue;
-                }
 
                 expanded.Add(new ClauseSelectItem
                 {
-                    Expression = new WitSqlExpressionColumnRef { ColumnName = column.Name },
+                    Expression = ReferenceTo(column, sourceSchema),
                     Alias = column.Name
                 });
             }
         }
 
         return expanded;
+    }
+
+    private static bool IsOf(WitSqlColumnInfo column, string table)
+    {
+        return table.Equals(column.TableName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// The expression that reads a column of the source: by its name alone, and with its table where two
+    /// tables have a column of that name.
+    /// </summary>
+    private static WitSqlExpressionColumnRef ReferenceTo(WitSqlColumnInfo column, IReadOnlyList<WitSqlColumnInfo> sourceSchema)
+    {
+        var isAmbiguous = sourceSchema.Count(
+            other => other.Name.Equals(column.Name, StringComparison.OrdinalIgnoreCase)) > 1;
+
+        return new WitSqlExpressionColumnRef
+        {
+            TableName = isAmbiguous ? column.TableName : null,
+            ColumnName = column.Name
+        };
     }
 
     #endregion
@@ -169,7 +184,7 @@ public sealed partial class QueryPlanner
         if (expression is WitSqlExpressionColumnRef column)
         {
             if (!IsGroupedColumn(column.ColumnName, grouping) && !IsSelectAlias(column.ColumnName, aliases))
-                throw ColumnIsNotGrouped(column.ColumnName);
+                throw ColumnIsNotGrouped(column.ColumnName, grouping);
 
             return;
         }
@@ -201,7 +216,7 @@ public sealed partial class QueryPlanner
             if (IsInside(nested, expression, grouping))
                 continue;
 
-            throw ColumnIsNotGrouped(nested.ColumnName);
+            throw ColumnIsNotGrouped(nested.ColumnName, grouping);
         }
     }
 
@@ -253,9 +268,14 @@ public sealed partial class QueryPlanner
     private static bool IsSelectAlias(string columnName, IReadOnlyList<string> aliases) =>
         aliases.Any(alias => string.Equals(alias, columnName, StringComparison.OrdinalIgnoreCase));
 
-    private static InvalidOperationException ColumnIsNotGrouped(string columnName) =>
+    private static InvalidOperationException ColumnIsNotGrouped(
+        string columnName,
+        IReadOnlyList<WitSqlExpression> grouping) =>
         new($"Column '{columnName}' must appear in the GROUP BY clause or be used in an aggregate "
-            + "function.");
+            + "function."
+            + (grouping.Count == 0
+                ? " Without a GROUP BY the whole table is one group, in HAVING too; rows are chosen by WHERE."
+                : string.Empty));
 
     #endregion
 }

@@ -243,6 +243,42 @@ public class WitTypeConverterTests
     }
 
     [Test]
+    public void SerializeIndexKeyZeroHasOneKeyTest()
+    {
+        foreach (var type in new[] { WitDataType.Float16, WitDataType.Float32, WitDataType.Float64 })
+        {
+            Assert.That(
+                WitTypeConverter.SerializeIndexKey([WitSqlValue.FromReal(-0.0)], [type]),
+                Is.EqualTo(WitTypeConverter.SerializeIndexKey([WitSqlValue.FromReal(0.0)], [type])), type.ToString());
+        }
+    }
+
+    [Test]
+    public void SerializeIndexKeyGuidOrderingTest()
+    {
+        var types = new[] { WitDataType.Guid };
+        var random = new Random(20270102);
+
+        var guids = Enumerable.Range(0, 200)
+            .Select(_ =>
+            {
+                var bytes = new byte[16];
+                random.NextBytes(bytes);
+                return new Guid(bytes);
+            })
+            .ToList();
+
+        var byValue = guids.Order().ToList();
+        var byKey = guids
+            .OrderBy(
+                guid => WitTypeConverter.SerializeIndexKey([WitSqlValue.FromGuid(guid)], types),
+                Comparer<byte[]>.Create(CompareBytes))
+            .ToList();
+
+        Assert.That(byKey, Is.EqualTo(byValue));
+    }
+
+    [Test]
     public void SerializeIndexKeyCompositeKeyTest()
     {
         var types = new[] { WitDataType.StringVariable, WitDataType.Int64 };

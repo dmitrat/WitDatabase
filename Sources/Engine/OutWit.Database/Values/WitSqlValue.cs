@@ -66,7 +66,7 @@ namespace OutWit.Database.Values
 
         #region Tools
 
-        private bool IsNumeric => m_type is WitSqlType.Integer or WitSqlType.Real or WitSqlType.Decimal or WitSqlType.Boolean;
+        internal bool IsNumeric => m_type is WitSqlType.Integer or WitSqlType.Real or WitSqlType.Decimal or WitSqlType.Boolean;
 
         private bool IsDecimalOperation(WitSqlValue other) =>
             m_type == WitSqlType.Decimal || other.m_type == WitSqlType.Decimal;

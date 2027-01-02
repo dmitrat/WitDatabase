@@ -1,3 +1,4 @@
+using OutWit.Database.Constants;
 using OutWit.Database.Core.Interfaces;
 using OutWit.Database.Expressions;
 using OutWit.Database.Interfaces;
@@ -86,8 +87,7 @@ public sealed partial class QueryPlanner
         var resolved = selectList == null
             ? ResolveOrdinalPositions(orderByClause, position =>
                 ResolveAgainstProjectedRow(position, iterator.Schema.Count))
-            : ResolveOrdinalPositions(orderByClause, position =>
-                ResolveAgainstSelectList(position, selectList, iterator.Schema));
+            : ResolveAgainstOutput(orderByClause, selectList, iterator.Schema);
 
         return new IteratorSort(iterator, resolved, m_context);
     }
@@ -287,7 +287,7 @@ public sealed partial class QueryPlanner
             if (position < 1 || position > visible.Length)
                 throw PositionIsNotInTheSelectList(position, visible.Length);
 
-            return new WitSqlExpressionColumnRef { ColumnName = visible[(int)(position - 1)].Name };
+            return ReferenceTo(visible[(int)(position - 1)], sourceSchema);
         }
 
         if (position < 1 || position > selectList.Count)
@@ -541,6 +541,13 @@ public sealed partial class QueryPlanner
     /// </remarks>
     private static int MatchSelectItem(WitSqlExpression expr, IReadOnlyList<ClauseSelectItem> selectList)
     {
+        // One that was carried here for this very clause, whatever it is made of
+        for (var i = 0; i < selectList.Count; i++)
+        {
+            if (ReferenceEquals(selectList[i].Expression, expr))
+                return i;
+        }
+
         var text = Render(expr);
 
         if (text == null)
@@ -650,8 +657,7 @@ public sealed partial class QueryPlanner
     /// </summary>
     private static bool IsAggregateFunction(WitSqlExpressionFunctionCall func)
     {
-        var name = func.FunctionName.ToUpperInvariant();
-        return name is "COUNT" or "SUM" or "AVG" or "MIN" or "MAX" or "GROUP_CONCAT" or "STRING_AGG" or "ARRAY_AGG";
+        return SqlFunctions.IsAggregate(func.FunctionName);
     }
 
     #endregion

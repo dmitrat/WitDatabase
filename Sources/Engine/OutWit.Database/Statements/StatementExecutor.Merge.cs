@@ -43,6 +43,17 @@ public sealed partial class StatementExecutor
         var targetTable = m_context.Database.GetTable(merge.TargetTable)
             ?? throw new InvalidOperationException($"Target table '{merge.TargetTable}' not found");
 
+        foreach (var whenClause in merge.WhenClauses)
+        {
+            CheckAssignments(targetTable, whenClause.SetClauses);
+
+            if (whenClause.ActionType != MergeActionType.Insert)
+                continue;
+
+            CheckInsertColumns(targetTable, whenClause.InsertColumns);
+            CheckInsertCount(targetTable, whenClause.InsertColumns, whenClause.InsertValues?.Count ?? 0);
+        }
+
         // Build source iterator
         IResultIterator sourceIterator;
         if (merge.SourceSelect != null)
@@ -72,9 +83,8 @@ public sealed partial class StatementExecutor
         try
         {
             // Process each source row
-            while (sourceIterator.MoveNext())
+            foreach (var sourceRow in ReadMergeSource(merge, sourceIterator))
             {
-                var sourceRow = sourceIterator.Current;
 
                 // Find matching row in target table
                 var (matchedRowId, matchedTargetRow) = FindMatchingTargetRow(
@@ -101,7 +111,7 @@ public sealed partial class StatementExecutor
 
                     // Execute the action
                     var executed = ExecuteMergeAction(
-                        merge.TargetTable, targetTable, whenClause,
+                        targetTable, whenClause,
                         matchedRowId, matchedTargetRow, sourceRow,
                         evaluator, targetAlias, sourceAlias);
 
@@ -123,11 +133,30 @@ public sealed partial class StatementExecutor
     }
 
     /// <summary>
+    /// Reads the source rows of a MERGE. They are taken one after another, and a row may match what the one
+    /// before it has written; the source itself is read as it was before the statement, so a query, which
+    /// may read the target, is read to the end first.
+    /// </summary>
+    private static IEnumerable<WitSqlRow> ReadMergeSource(WitSqlStatementMerge merge, IResultIterator source)
+    {
+        var rows = Rows();
+
+        return merge.SourceSelect != null || merge.TargetTable.Equals(merge.SourceTable, StringComparison.OrdinalIgnoreCase)
+            ? rows.ToList()
+            : rows;
+
+        IEnumerable<WitSqlRow> Rows()
+        {
+            while (source.MoveNext())
+                yield return source.Current;
+        }
+    }
+
+    /// <summary>
     /// Executes a MERGE action (UPDATE, DELETE, or INSERT).
     /// </summary>
     /// <returns>True if an action was executed.</returns>
     private bool ExecuteMergeAction(
-        string tableName,
         DefinitionTable targetTable,
         ClauseMergeWhen whenClause,
         long? matchedRowId,
@@ -151,7 +180,7 @@ public sealed partial class StatementExecutor
             case MergeActionType.Delete:
                 if (matchedRowId != null)
                 {
-                    m_context.Database.DeleteRow(tableName, matchedRowId.Value);
+                    ExecuteMergeDelete(targetTable, matchedRowId.Value, matchedTargetRow!.Value);
                     return true;
                 }
                 break;
@@ -293,6 +322,8 @@ public sealed partial class StatementExecutor
         // Recalculate STORED computed columns
         RecalculateStoredComputedColumns(targetTable, newValues, columnNames, evaluator);
 
+        RenewRowVersions(targetTable, newValues, columnNames);
+
         var updatedRow = new WitSqlRow(newValues, columnNames);
 
         // The columns this MERGE names, for UPDATE OF. The matched half of a MERGE is an update and
@@ -324,6 +355,7 @@ public sealed partial class StatementExecutor
         ValidateConstraints(targetTable, updatedRow, targetTable.Name, rowId);
 
         // Perform update
+        updatedRow = HandleReferentialUpdate(targetTable.Name, rowId, targetRow, updatedRow);
         m_context.Database.UpdateRow(targetTable.Name, rowId, updatedRow);
 
         WitSqlRow? afterRow = updatedRow;
@@ -332,7 +364,40 @@ public sealed partial class StatementExecutor
     }
 
     /// <summary>
-    /// Executes the INSERT action for a MERGE statement.
+    /// Gives a row that is being changed a new value in each of its ROWVERSION columns.
+    /// </summary>
+    private void RenewRowVersions(DefinitionTable table, WitSqlValue[] values, string[] columnNames)
+    {
+        foreach (var column in table.Columns.Where(column => column.Type == WitDataType.RowVersion))
+        {
+            var index = Array.FindIndex(columnNames, name => name.Equals(column.Name, StringComparison.OrdinalIgnoreCase));
+            if (index >= 0)
+                values[index] = WitSqlValue.FromRowVersion(m_context.Database.GetNextRowVersion(table.Name));
+        }
+    }
+
+    /// <summary>
+    /// Executes the DELETE action for a MERGE statement: a delete like any other, with its triggers and
+    /// with what the foreign keys that refer to the row ask for.
+    /// </summary>
+    private void ExecuteMergeDelete(DefinitionTable targetTable, long rowId, WitSqlRow targetRow)
+    {
+        WitSqlRow? noRow = null;
+
+        if (!FireTriggers(targetTable.Name, TriggerEvent.Delete, TriggerTime.Before, targetRow, ref noRow, null))
+            return;
+
+        if (FireInsteadOfTrigger(targetTable.Name, TriggerEvent.Delete, targetRow, ref noRow, null))
+            return;
+
+        HandleReferentialDelete(targetTable.Name, rowId, targetRow);
+        m_context.Database.DeleteRow(targetTable.Name, rowId);
+
+        FireTriggers(targetTable.Name, TriggerEvent.Delete, TriggerTime.After, targetRow, ref noRow, null);
+    }
+
+    /// <summary>
+    /// Executes the INSERT action for a MERGE statement, as an insert like any other.
     /// </summary>
     private void ExecuteMergeInsert(
         DefinitionTable targetTable,
@@ -341,89 +406,31 @@ public sealed partial class StatementExecutor
         ExpressionEvaluator evaluator,
         string sourceAlias)
     {
-        var values = new WitSqlValue[targetTable.Columns.Count];
-        var names = targetTable.Columns.Select(c => c.Name).ToArray();
-        var dummyRow = new WitSqlRow([], []);
-        long rowId = 0;
-
-        // Initialize with defaults (skip computed columns for now)
-        for (int i = 0; i < targetTable.Columns.Count; i++)
-        {
-            var col = targetTable.Columns[i];
-            if (col.IsComputed)
-            {
-                values[i] = WitSqlValue.Null;
-            }
-            else if (col.IsAutoIncrement)
-            {
-                rowId = m_context.Database.GetNextAutoIncrement(targetTable.Name);
-                values[i] = WitSqlValue.FromInt(rowId);
-            }
-            else if (col.ResolveDefault() is not null)
-            {
-                var defaultExpr = col.ResolveDefault()!;
-                values[i] = evaluator.Evaluate(defaultExpr, dummyRow);
-            }
-            else
-            {
-                values[i] = WitSqlValue.Null;
-            }
-        }
-
-        // Build source row with alias prefix for expression evaluation
+        // The source row under its alias, for the expressions of the value list
         var sourceRowForEval = BuildSourceRowForEval(sourceRow, sourceAlias);
 
-        // Set values from INSERT columns/values
-        if (whenClause.InsertColumns != null && whenClause.InsertValues != null)
-        {
-            for (int i = 0; i < whenClause.InsertColumns.Count && i < whenClause.InsertValues.Count; i++)
-            {
-                var colIndex = targetTable.GetOrdinal(whenClause.InsertColumns[i]);
-                if (colIndex >= 0)
-                {
-                    var col = targetTable.Columns[colIndex];
-                    if (col.IsComputed)
-                    {
-                        throw new InvalidOperationException(
-                            $"Cannot INSERT into computed column '{col.Name}'");
-                    }
-                    values[colIndex] = evaluator.Evaluate(whenClause.InsertValues[i], sourceRowForEval);
-                }
-            }
-        }
-        else if (whenClause.InsertValues != null)
-        {
-            // Positional: INSERT VALUES (...)
-            int valueIndex = 0;
-            for (int i = 0; i < targetTable.Columns.Count && valueIndex < whenClause.InsertValues.Count; i++)
-            {
-                var col = targetTable.Columns[i];
-                if (!col.IsComputed)
-                {
-                    values[i] = evaluator.Evaluate(whenClause.InsertValues[valueIndex], sourceRowForEval);
-                    valueIndex++;
-                }
-            }
-        }
+        var given = whenClause.InsertValues?
+            .Select(value => evaluator.Evaluate(value, sourceRowForEval))
+            .ToArray() ?? [];
 
-        // Calculate STORED computed columns
-        RecalculateStoredComputedColumns(targetTable, values, names, evaluator);
+        var (row, _, generatedKeys) = BuildNewRow(targetTable, whenClause.InsertColumns, given, evaluator);
 
-        var row = new WitSqlRow(values, names);
+        WitSqlRow? beforeRow = row;
+        if (!FireTriggers(targetTable.Name, TriggerEvent.Insert, TriggerTime.Before, null, ref beforeRow, null))
+            return;
 
-        // Validate NOT NULL constraints
-        for (int i = 0; i < targetTable.Columns.Count; i++)
-        {
-            var col = targetTable.Columns[i];
-            if (!col.Nullable && values[i].IsNull)
-            {
-                throw new InvalidOperationException($"NOT NULL constraint failed: {targetTable.Name}.{col.Name}");
-            }
-        }
+        row = beforeRow!.Value;
+
+        WitSqlRow? insteadOfRow = row;
+        if (FireInsteadOfTrigger(targetTable.Name, TriggerEvent.Insert, null, ref insteadOfRow, null))
+            return;
 
         row = CoerceDeclaredScale(targetTable, row);
-        ValidateConstraints(targetTable, row, targetTable.Name);
+        ValidateConstraintsWithAutoGen(targetTable, row, targetTable.Name, generatedKeys);
         m_context.Database.InsertRow(targetTable.Name, row);
+
+        WitSqlRow? afterRow = row;
+        FireTriggers(targetTable.Name, TriggerEvent.Insert, TriggerTime.After, null, ref afterRow, null);
     }
 
     /// <summary>

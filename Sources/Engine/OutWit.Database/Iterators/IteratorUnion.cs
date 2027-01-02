@@ -55,26 +55,24 @@ public sealed class IteratorUnion : IteratorBase
 
     /// <summary>
     /// The left source's columns. Where it knows no type, because all it has there is a NULL, the
-    /// right one's type is taken.
+    /// right one's type is taken, and a column that either side may leave NULL may be NULL.
     /// </summary>
     private IReadOnlyList<WitSqlColumnInfo> BuildSchema()
     {
         var left = m_left.Schema;
         var right = m_right.Schema;
 
-        if (left.Count != right.Count || left.All(column => column.Type != WitSqlType.Null))
+        if (left.Count != right.Count)
             return left;
 
         return left
-            .Select((column, i) => column.Type != WitSqlType.Null
-                ? column
-                : new WitSqlColumnInfo
-                {
-                    Name = column.Name,
-                    TableName = column.TableName,
-                    Type = right[i].Type,
-                    IsNullable = true
-                })
+            .Select((column, i) => new WitSqlColumnInfo
+            {
+                Name = column.Name,
+                TableName = column.TableName,
+                Type = column.Type != WitSqlType.Null ? column.Type : right[i].Type,
+                IsNullable = column.IsNullable || right[i].IsNullable
+            })
             .ToList();
     }
 

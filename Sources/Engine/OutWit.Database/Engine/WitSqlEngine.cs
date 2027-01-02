@@ -141,9 +141,9 @@ public sealed partial class WitSqlEngine : IDatabase, IDisposable, IAsyncDisposa
     /// keeps.
     /// </para>
     /// <para>
-    /// <c>BuildIndexFromExistingData</c> still returns early when the index holds entries, so an
-    /// index that was created empty and then filled by something else is not rebuilt twice. The
-    /// case it does NOT cover is an index that was created empty, partly filled, and left - that is
+    /// An index that holds entries is left as it is, so one that was created empty and then filled by
+    /// something else is not rebuilt twice. The case it does NOT cover is an index that was created
+    /// empty, partly filled, and left - that is
     /// <c>KnownIssues</c> 14's open remainder and needs the index to record what it was built
     /// against.
     /// </para>
@@ -157,17 +157,12 @@ public sealed partial class WitSqlEngine : IDatabase, IDisposable, IAsyncDisposa
         {
             var physicalIndex = m_database.GetIndex(indexDef.Name);
 
-            if (physicalIndex == null)
-            {
-                m_database.CreateIndex(indexDef.Name, indexDef.IsUnique);
-                BuildIndexFromExistingData(indexDef);
-                continue;
-            }
-
             // There is an index object either way; the question is whether anything was behind it.
-            if (!physicalIndex.ContentWasFound)
-                BuildIndexFromExistingData(indexDef);
+            if (physicalIndex == null || (!physicalIndex.ContentWasFound && physicalIndex.Count == 0))
+                BuildIndexAnew(indexDef);
         }
+
+        RewriteOldIndexKeys();
     }
 
     #endregion
@@ -196,7 +191,7 @@ public sealed partial class WitSqlEngine : IDatabase, IDisposable, IAsyncDisposa
     /// <param name="timeout">Query timeout. Null uses default timeout.</param>
     /// <param name="cancellationToken">Cancellation token (optional).</param>
     /// <returns>The query result.</returns>
-    /// <exception cref="OperationCanceledException">Thrown when the query times out.</exception>
+    /// <exception cref="TimeoutException">Thrown when the query times out.</exception>
     public WitSqlResult Execute(string sql,
         IDictionary<string, object?>? parameters,
         TimeSpan? timeout,
@@ -301,26 +296,7 @@ public sealed partial class WitSqlEngine : IDatabase, IDisposable, IAsyncDisposa
         IDictionary<string, object?>? parameters,
         CancellationToken cancellationToken)
     {
-        // Try to get cached plan
-        IReadOnlyList<Parser.Statements.WitSqlStatement> statements;
-        if (m_planCache.TryGet(sql, out var cachedEntry) && cachedEntry != null)
-        {
-            // Use cached parsed statement
-            statements = [cachedEntry.Statement];
-        }
-        else
-        {
-            // Parse and cache
-            statements = WitSql.Parse(sql);
-            if (statements.Count == 0)
-                throw new InvalidOperationException("No SQL statement found");
-
-            // Cache single statements (multi-statement SQL is rare and not worth caching)
-            if (statements.Count == 1)
-            {
-                m_planCache.Add(sql, statements[0]);
-            }
-        }
+        var statements = StatementsOf(sql);
 
         if (m_readOnly)
             EnsureStatementsAreReadOnly(statements);
@@ -360,65 +336,6 @@ public sealed partial class WitSqlEngine : IDatabase, IDisposable, IAsyncDisposa
 
         return result!;
     }
-
-    /// <summary>
-    /// Runs one statement so that it either happens completely or not at all.
-    /// </summary>
-    /// <remarks>
-    /// A multi-row DML that failed part-way used to leave the rows it had already written: an INSERT
-    /// that threw on the third row kept the first two, and an UPDATE that threw on a later row left
-    /// an earlier one changed. Both were confirmed by the 2026-07 audit and are closed here.
-    ///
-    /// <b>Why not validate every row first.</b> That was the obvious fix and it is wrong:
-    /// intra-statement uniqueness depends on the earlier rows already being present, so a
-    /// pre-validating INSERT would happily accept two rows with the same key. A statement is a unit
-    /// of work, and the mechanism for a unit of work already exists.
-    ///
-    /// <b>What else this closes.</b> Autocommit opened no transaction at all, which meant nothing on
-    /// that path was ever committed or flushed - the crash runner's C3 control showed a killed
-    /// process losing every autocommit row <i>and the table it created</i>, because none of it had
-    /// reached the file. A statement-scoped transaction commits, and committing flushes.
-    ///
-    /// <b>The cost, stated rather than buried.</b> Every autocommit write now pays a commit, and a
-    /// commit flushes. That is the price of the D in ACID on this path and it is what PostgreSQL,
-    /// SQL Server and SQLite all charge; phase 5 measures it rather than guessing.
-    ///
-    /// Only data-modifying statements are wrapped. A SELECT needs no transaction, and the
-    /// transaction-control statements are how a caller opens one explicitly - wrapping those would
-    /// mean BEGIN opening a transaction inside a transaction.
-    /// </remarks>
-    private WitSqlResult ExecuteAtomically(StatementExecutor executor, Parser.Statements.WitSqlStatement statement)
-    {
-        // A database built without transactions cannot be given one, and asking would throw. That
-        // configuration has traded atomicity away deliberately - `Transactions=false` in the
-        // connection string, or WithoutTransactions() - so the statement runs as it always did.
-        if (m_currentTransaction != null || !m_database.SupportsTransactions || !ModifiesData(statement))
-            return executor.Execute(statement);
-
-        // The handle rolls back if the commit below never runs, which is what makes a statement that
-        // throws part-way leave nothing behind.
-        using var transaction = BeginTransaction();
-
-        var result = executor.Execute(statement);
-
-        Commit();
-
-        return result;
-    }
-
-    /// <remarks>
-    /// <c>CALL</c> is here because a procedure body is a list of statements and any of them may
-    /// write. Left out, each body statement opened and committed its own transaction, so a body that
-    /// failed on its third statement kept the first two - measured, and exactly the class
-    /// <see cref="ExecuteAtomically"/> exists to close. A call is one statement to the caller, so it
-    /// has to be one unit of work.
-    /// </remarks>
-    private static bool ModifiesData(Parser.Statements.WitSqlStatement statement) =>
-        statement is Parser.Statements.WitSqlStatementInsert
-            or Parser.Statements.WitSqlStatementUpdate
-            or Parser.Statements.WitSqlStatementDelete
-            or Parser.Statements.WitSqlStatementMerge
-            or Parser.Statements.WitSqlStatementCall;
 
     #endregion
 
@@ -508,7 +425,7 @@ public sealed partial class WitSqlEngine : IDatabase, IDisposable, IAsyncDisposa
     /// </summary>
     public void Dispose()
     {
-        m_currentTransaction?.Dispose();
+        RollbackOnClose();
 
         if (m_ownsStore)
         {
@@ -538,7 +455,7 @@ public sealed partial class WitSqlEngine : IDatabase, IDisposable, IAsyncDisposa
     /// </remarks>
     public async ValueTask DisposeAsync()
     {
-        m_currentTransaction?.Dispose();
+        RollbackOnClose();
 
         if (!m_ownsStore)
             return;

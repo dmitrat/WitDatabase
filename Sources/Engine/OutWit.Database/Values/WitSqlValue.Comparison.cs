@@ -36,13 +36,25 @@ namespace OutWit.Database.Values
                     WitSqlType.DateTimeOffset => ((DateTimeOffset)m_objectValue!).CompareTo((DateTimeOffset)other.m_objectValue!),
                     WitSqlType.Blob => CompareBlobs((byte[])m_objectValue!, (byte[])other.m_objectValue!),
                     WitSqlType.Json => string.Compare(JsonToString(), other.JsonToString(), StringComparison.Ordinal),
+                    WitSqlType.RowVersion => m_ulongValue.CompareTo(other.m_ulongValue),
                     _ => 0
                 };
             }
 
-            // Cross-type: numeric types compare numerically
+            // Cross-type: numeric types compare numerically. Exactly where both are exact: a double has
+            // 53 bits, so through it 9007199254740993 equalled 9007199254740992.0.
             if (IsNumeric && other.IsNumeric)
-                return AsDouble().CompareTo(other.AsDouble());
+            {
+                return m_type == WitSqlType.Real || other.m_type == WitSqlType.Real
+                    ? AsDouble().CompareTo(other.AsDouble())
+                    : AsExactNumber().CompareTo(other.AsExactNumber());
+            }
+
+            // A date beside a date and time is that day's midnight, as in PostgreSQL and SQL Server.
+            // They used to be compared as two renderings, of which one has no time in it, so no date
+            // ever equalled any date and time.
+            if (IsDate && other.IsDate)
+                return DateTicks.CompareTo(other.DateTicks);
 
             // TEXT AGAINST A TYPED VALUE IS READ AS THAT TYPE, which is what PostgreSQL and SQL
             // Server do with `WHERE stamp = '2026-07-01 13:45:30'`.
@@ -84,7 +96,7 @@ namespace OutWit.Database.Values
         /// text against those is already a comparison of like with like, or of bytes with a name for
         /// them, and neither is this method's business.
         /// </remarks>
-        private static bool TryReadAs(string text, WitSqlType type, out WitSqlValue value)
+        internal static bool TryReadAs(string text, WitSqlType type, out WitSqlValue value)
         {
             value = Null;
 
@@ -162,19 +174,79 @@ namespace OutWit.Database.Values
         public override bool Equals(object? obj) => obj is WitSqlValue other && Equals(other);
 
         /// <inheritdoc/>
+        /// <remarks>
+        /// <para>
+        /// <b>The type goes into the hash as its <see cref="HashFamily"/> and not as itself.</b> Equal
+        /// values must hash alike, and 1, 1.0 and 1.00 are equal here whatever they are stored as. With
+        /// the type in it, a join of an <c>INT</c> with a <c>DECIMAL</c> column found nothing, and
+        /// <c>UNION</c>, <c>INTERSECT</c>, <c>EXCEPT</c> and <c>COUNT(DISTINCT)</c> took one number for
+        /// two.
+        /// </para>
+        /// <para>
+        /// Text that reads as a number, a date or a GUID equals that value too, and no hash of the text
+        /// alone can say so. Whoever puts values of several families into one table of hashes has to
+        /// compare across the families by themselves; <c>IteratorHashJoin</c> does.
+        /// </para>
+        /// </remarks>
         public override int GetHashCode()
         {
             if (IsNull) return 0;
 
-            return m_type switch
+            var content = m_type switch
             {
-                WitSqlType.Integer or WitSqlType.Boolean or WitSqlType.DateTime or WitSqlType.DateOnly or WitSqlType.TimeOnly or WitSqlType.TimeSpan
-                    => HashCode.Combine(m_type, m_intValue),
-                WitSqlType.Real => HashCode.Combine(m_type, m_realValue),
-                WitSqlType.Json => HashCode.Combine(m_type, JsonToString()),
-                _ => HashCode.Combine(m_type, m_objectValue)
+                WitSqlType.Integer or WitSqlType.Boolean => ((double)m_intValue).GetHashCode(),
+                WitSqlType.Real => m_realValue.GetHashCode(),
+                WitSqlType.Decimal => HashOf((decimal)m_objectValue!),
+                WitSqlType.DateTime or WitSqlType.DateOnly => DateTicks.GetHashCode(),
+                WitSqlType.TimeOnly or WitSqlType.TimeSpan => m_intValue.GetHashCode(),
+                WitSqlType.Json => JsonToString().GetHashCode(),
+                WitSqlType.Blob => HashOf((byte[])m_objectValue!),
+                WitSqlType.RowVersion => m_ulongValue.GetHashCode(),
+                _ => m_objectValue!.GetHashCode()
             };
+
+            return HashCode.Combine(HashFamily, content);
         }
+
+        /// <summary>
+        /// The hash of a decimal as of the double it equals.
+        /// </summary>
+        /// <remarks>
+        /// Without its trailing zeros: 1.10 and 1.1 are one number in two forms, and with many digits
+        /// the two may come out as doubles that differ in the last bit.
+        /// </remarks>
+        private static int HashOf(decimal value) =>
+            ((double)(value / 1.0000000000000000000000000000m)).GetHashCode();
+
+        private static int HashOf(byte[] value)
+        {
+            var hash = new HashCode();
+            hash.AddBytes(value);
+            return hash.ToHashCode();
+        }
+
+        #endregion
+
+        #region Comparison Properties
+
+        /// <summary>
+        /// The types whose values can equal each other without one being read from text. Values of two
+        /// families never hash alike on purpose, even where they are equal.
+        /// </summary>
+        internal WitSqlType HashFamily => m_type switch
+        {
+            WitSqlType.Integer or WitSqlType.Boolean or WitSqlType.Real or WitSqlType.Decimal => WitSqlType.Real,
+            WitSqlType.DateOnly or WitSqlType.DateTime => WitSqlType.DateTime,
+            WitSqlType.Text or WitSqlType.Json => WitSqlType.Text,
+            _ => m_type
+        };
+
+        private bool IsDate => m_type is WitSqlType.DateOnly or WitSqlType.DateTime;
+
+        private long DateTicks => m_type == WitSqlType.DateOnly ? m_intValue * TimeSpan.TicksPerDay : m_intValue;
+
+        /// <summary>A number that is no double, as a decimal, which holds every one of them.</summary>
+        private decimal AsExactNumber() => m_type == WitSqlType.Decimal ? (decimal)m_objectValue! : m_intValue;
 
         #endregion
 

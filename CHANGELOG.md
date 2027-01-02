@@ -2,6 +2,316 @@
 
 ## Unreleased
 
+### Functions do what the documentation says, or refuse
+
+- **A call with too few or too many arguments is refused**, and so is the name of a function that is not there, before a row
+  is read. An argument too many was passed over: `MIN(a, b)` answered the least `a` of the table. The least of several
+  values of one row is the new **`LEAST(a, b, ...)`**, and the greatest **`GREATEST`**. What is stored in a database - views,
+  triggers, `CHECK` conditions - goes on as it did.
+- **`HAVING` without `GROUP BY` is a condition.** It was passed over and every row came back. The whole table is one group
+  now, and a bare column in such a `HAVING` is refused with a word about `WHERE`.
+- **`JSON_SET`, `JSON_INSERT` and `JSON_REPLACE` write a `NULL` into the document.** `UPDATE T SET Doc = JSON_SET(Doc, '$.b',
+  NULL)` **erased the whole document**. They take several pairs of a path and a value, and `JSON_REMOVE` several paths.
+  A document from `JSON_QUERY` stays one inside `JSON_OBJECT` and the others; it became a text.
+- **`GROUP_CONCAT(x, sep)` puts the separator between the values.** It was always a comma. **`STRING_AGG(x, sep)`** is there
+  too; it was `NULL`.
+- **The parts of a date are read from a `DATE`, and those of a time from a `TIME` and an `INTERVAL`**: `YEAR`, `DAYOFYEAR`,
+  `HOUR` and the others, `DATEDIFF`, `STRFTIME`, `CAST(... AS DATETIME)`. They were refused.
+- **`DATEADD` adds a part of a day, an hour or a second, and numbers of any size.** `DATEADD('DAY', 1.5, At)` added one day,
+  and 3,000,000,000 seconds went backwards.
+- **`STRFTIME` leaves the text between the parts alone**, and knows `%j`, `%w`, `%W` and `%%`. `'year %Y'` was `24ear 2024`.
+- **`10.5 % 3` is 1.5**, and so is `MOD(10.5, 3)`. It was 1.
+- **A quotient with a `DECIMAL` in it is a `DECIMAL`**, and so are `AVG`, `ROUND`, `FLOOR`, `CEIL` and `TRUNC` of one. They were a
+  `DOUBLE` and lost what is behind the seventeenth digit.
+- **Bits of `NULL` are `NULL`.** `NULL & 1` was 0 and `~NULL` was -1.
+- `TRIM`, `LTRIM` and `RTRIM` take the characters to remove; `TRUNC(x, n)` cuts at a place; `LOG(base, x)` takes a base; `LPAD`
+  and `RPAD` repeat all of the filler; `ROUND(x, -2)` rounds to hundreds; `CONCAT_WS` leaves a `NULL` out; `FORMAT('Hello {0}',
+  Name)` puts the value in; `HEX` and `BASE64` of a text write its bytes; `TODATE` is there; `REPLACE` with an empty text, `SPACE`
+  and `REPEAT` with a number below zero do not fail.
+- **The type of a result column is the one of its values** for every function, for `CASE`, `COALESCE` and the operators on
+  bits. Many were said to be text, so a `DataTable` held numbers as strings, and a `UNION` of `MOD(N, 2)` with a number was
+  refused. A column that is only `NULL` is an `object` and can be loaded into a `DataTable`.
+
+**Entity Framework Core:**
+
+- **`Math.Min(x.A, x.B)` and `Math.Max` are `LEAST` and `GREATEST`.** They went out as the aggregates `MIN` and `MAX`, and a query
+  with one answered a single row.
+- **`Math.Log(x, b)` keeps its base**; it was the natural logarithm.
+- **`x.At.Date`, the parts of a `DateOnly`, a `TimeOnly` and a `TimeSpan`, and `AddDays(1.5)` work**, as above.
+
+**If `JSON_SET`, `JSON_INSERT` or `JSON_REPLACE` was given a `NULL` in 15.1.0 or before**, the document of that row is `NULL`. The
+database does not hold it any more.
+
+`Accumulator.Values` is `Text`, and `SqlAggregateFunction` has no `AVERAGE`, `MINIMUM` and `MAXIMUM`: they never had an
+implementation.
+
+### A subquery reads the rows around it, and a statement the tables before it
+
+- **A subquery in an `UPDATE` or a `DELETE` reads the row that is changed.** In `DELETE FROM A WHERE EXISTS (SELECT 1 FROM B
+  WHERE B.Id = A.Id)` the name `A.Id` was taken for the `Id` of `B`, and the condition compared `B` with itself: it held for
+  every row, and **the table was emptied**. With `NOT EXISTS` no row went. `UPDATE A SET N = (SELECT N FROM B WHERE B.Id =
+  A.Id)` gave every row the same value, or was refused because the subquery gave more than one. An alias made no difference.
+  `DO UPDATE` and `RETURNING` were the same.
+- **A condition on a key with a subquery about the row finds its rows**: `DELETE FROM T WHERE Id = (SELECT MAX(q.Id) FROM T
+  AS q WHERE q.G = T.G)`. The value was worked out once for the whole table, in a `SELECT` too.
+- **A subquery inside a subquery reads the outermost row.** It knew the nearest one alone, and a name of the one behind it
+  was taken for a column of its own.
+- **`HAVING` and `ORDER BY` of a grouped query take subqueries about the key of the group.**
+- **A statement does not see what it writes itself**, as in PostgreSQL: `UPDATE A SET N = (SELECT MAX(N) FROM A) + 1` gives
+  every row the same number, and `INSERT INTO A SELECT ... WHERE NOT EXISTS (SELECT ... FROM A)` does not stop after its
+  first row. Each row saw those written before it. A `MERGE` goes row by row as before, but reads its source first.
+- **`INSERT OR IGNORE`, `INSERT OR REPLACE` and `ON CONFLICT` work with `INSERT ... SELECT`.** They were passed over, and the
+  statement failed at the first conflict.
+- **`SELECT COALESCE(SUM(N), 0)` over no rows is 0.** An expression made of an aggregate was `NULL` there, whatever it was:
+  `COUNT(*) + 1`, `CASE WHEN MAX(N) IS NULL ...`. An aggregate by itself was right.
+
+**If an `UPDATE` or a `DELETE` with a subquery about its own row ran in 15.1.0 or before**, or an `INSERT` or an `UPDATE` with
+a subquery over the table it writes, look at what it left in the table. A `SELECT` with such a subquery one level deep was
+right.
+
+### The names of a `WITH` hold where it stands
+
+- **A subquery may have a `WITH`**, also one that is evaluated for every row, and so may a view that is read twice in one
+  query or beside a `WITH` of the same name. They were refused with "Duplicate CTE name".
+- **A view reads the tables it was made over.** Over a table `T` it read the `T` of the query around it: `WITH T AS (...)
+  SELECT * FROM ViewOverT` gave wrong rows.
+- **`WITH T AS (SELECT * FROM T WHERE ...)` reads the table `T`.** It ended the process with a stack overflow. Two queries of a
+  `WITH` that wait for each other are refused.
+- **`SELECT COUNT(*) FROM T` in a subquery counts the rows of the `WITH` called `T`**, and not those of the table.
+- **A recursive query needs no list of columns**, may have several queries on either side, `UNION` instead of `UNION ALL`, a
+  `WITH`, an `ORDER BY` and a `LIMIT` of its own, and may stand beside queries that are not recursive. What is not supported is
+  refused instead of being passed over.
+
+`ContextExecution.CteDefinitions` and `CteCache` are gone: there is no single list of such names.
+
+### `DROP CONSTRAINT` leaves what it does not name
+
+- **Dropping a `UNIQUE` leaves the other unique constraints and indexes over the same columns.** Every unique index over
+  them went, one made by `CREATE UNIQUE INDEX` too, and the duplicates it was there to refuse were accepted. So was one
+  refused by `Email VARCHAR(50) UNIQUE` when a named constraint over `Email` was dropped.
+- **Of two named `UNIQUE` constraints over one column both can be dropped.** Duplicates were still refused.
+- **Dropping a foreign key leaves another one of the same column** to another table.
+- **`DeleteRow` of a row that is not there leaves `COUNT(*)` alone.** It went down by one.
+- **`BulkUpdate` keeps its new values apart from the parameters of the condition.** A parameter called `set0` took the
+  place of the first new value.
+- **`WitSqlEngineStatement.Execute(parameters)` lets go of the parameters when it is done**, as its documentation says. The
+  next `Execute()` found them.
+
+**If you dropped a named `UNIQUE` in 15.1.0 or before** and the column has another one, or had a unique index, look whether
+the index is still there and the column holds duplicates.
+
+### What a foreign key does to other rows follows the rules
+
+- **A cascading delete fires the `DELETE` triggers of the rows it takes**, on every level. It fired none, so an audit
+  trigger missed them. A trigger that keeps such a row, or an `INSTEAD OF DELETE` on its table, makes the statement fail,
+  as a cascading update has done since 11.0.
+- **`ON UPDATE CASCADE` goes on to the children of the children.** They stayed behind and referred to a key that was gone.
+- **`SET DEFAULT` takes a default that is there.** It wrote a key that no row has, or the one that was being deleted.
+- **A cascade keeps the `CHECK` conditions of the child**, and brings its stored computed columns and its `ROWVERSION`
+  along.
+- **`INSERT OR REPLACE` takes the place of every row it conflicts with**, of one by the key and of another by a `UNIQUE`
+  column; it failed on the second. Rows that refer to a key the new row does not carry on are treated as in a `DELETE`:
+  they were left without their parent. A row that is replaced under the same key keeps its children.
+- **Foreign keys to a `UNIQUE` column of a table without a primary key** cascade. They did nothing.
+- **A row may refer to itself**, and follows its own key when that changes. `INSERT INTO Tree VALUES (1, 1)` was refused.
+- **`DELETE FROM Tree` empties a table that refers to itself.** With `NO ACTION` the first row that had a child refused it,
+  although the child was to go as well. With `SET NULL` and `SET DEFAULT` a row that goes as well is not rewritten first.
+- **A foreign key of several columns with `NULL` in one of them refers to nothing**, as the standard has it. It was refused.
+
+### Aggregates with `DISTINCT`, and what NULL leaves open
+
+- **`SUM(DISTINCT x)`, `AVG(DISTINCT x)` and `GROUP_CONCAT(DISTINCT x)` take each value once.** `DISTINCT` was passed over
+  in every aggregate but `COUNT`, so the sum was that of all rows.
+- **`NULL NOT IN (subquery)` is true when the subquery gives no rows**, and so is `NULL > ALL (...)`. The row was left out.
+- **`x BETWEEN a AND b` is false when one bound is enough to tell**: `5 NOT BETWEEN NULL AND 1` is true.
+- **`CASE x WHEN NULL` matches nothing**, as in every other engine. Write `CASE WHEN x IS NULL`.
+- **Window functions work inside expressions**, as the documentation shows: `Price - LAG(Price) OVER (ORDER BY Day)`. They
+  were "not supported" but as an item of their own.
+- **`a CROSS JOIN b JOIN c ON a.X = c.X` finds `a`.** The condition was "not found", because `b JOIN c` was read first. A
+  condition under `CROSS JOIN` counts; it was passed over, and every pair of rows came back.
+- **Columns of results say the right type** for `NULLIF`, for a quotient of integers, which need not be one, and for
+  expressions in a query by primary key. A `DataTable` rounded `7 / 2` to 4, and `NULLIF(Id, 5)` did not go into a `UNION`
+  with a number.
+
+### `SELECT *` gives the columns of its tables
+
+- **`SELECT *` over a join answers with the right values.** It gave values of other columns, with the internal row
+  number among them: over `S (Id, A)` with (2, 20) and `S2 (X, Y)` with (2, 7), `SELECT * FROM S JOIN S2 ON S.Id = S2.X`
+  answered 1, 2, 20, 20. So did a view, a subquery, a `WITH` and a `UNION` of such a query, and `INSERT INTO ... SELECT *`
+  stored it. Every kind of join was affected. A list of named columns was right, and so is what Entity Framework
+  sends, which always names them.
+- **`a.*` gives the columns of `a`.** Alone over a join it was taken for `*`, and beside another item it gave nothing.
+  A star of a table that is not in the `FROM` is refused.
+- **A star beside a window function gives its columns.** `SELECT *, ROW_NUMBER() OVER (...)` gave one `NULL` for it.
+- **`SELECT *` over `CROSS APPLY`, `OUTER APPLY` and `LATERAL` gives its columns.** It gave none.
+- **The columns stand in the order the tables are written in**, also where the engine joins them in another order.
+
+**If you stored the result of a `SELECT *` over a join** with `INSERT INTO ... SELECT`, look at those rows:
+they hold what the query answered.
+
+### `ORDER BY` knows the names of the result
+
+- **`ORDER BY` may name what `AS` calls a column**, as in `SELECT Price * Quantity AS Total FROM Items ORDER BY Total`.
+  It was "not found" in every query without `GROUP BY` or window functions.
+- **A bare name is a column of the result first**, as in PostgreSQL, SQL Server and SQLite. `SELECT b.N FROM T a JOIN T b
+  ON ... ORDER BY N` was sorted by the `N` of `a`, and `SELECT Upper(Name) AS Name ... ORDER BY Name` by the column of the
+  table. **If you meant the column of the table, write the table before it.** Entity Framework always does.
+- **A query with window functions is sorted by a column that it does not give back**, and a grouped one by an aggregate
+  that it does not give back. Both were refused.
+- **An expression in `ORDER BY` is evaluated once for a row**, not at every comparison: a subquery there costs less, and
+  `RANDOM()` sorts. A name that is not there is refused for a result of one row too.
+
+### A new name reaches everything that says the old one
+
+- **`ALTER TABLE ... RENAME TO` keeps the triggers and the foreign keys.** The triggers of a renamed table did not fire
+  any more. The foreign keys that refer to it went on with the old name: a row of the other table could not be
+  written, and a row of the renamed one was deleted although others referred to it, so that a cascade did nothing and
+  orphans were left.
+- **`RENAME COLUMN` keeps the key, the foreign keys, the constraints and the computed columns.** After a rename of a
+  column of the primary key, of a generated key or of a foreign key the table took no more rows, and neither did a
+  table with a condition on the column. A computed column made of it could not be read.
+- **Views, triggers, functions and procedures follow.** A column that a view gives back keeps its name there, as in
+  PostgreSQL.
+- **`RENAME COLUMN` is refused** when there is no such column and when another one has the new name. It gave two
+  columns of one name.
+- **`DROP COLUMN` takes the unique constraints and the conditions built on the column with it.** They stayed, and the
+  table took no more rows. It is refused while a computed column is made of the column or a foreign key of another
+  table refers to it, and a refusal no longer costs the indexes, which were dropped before it was asked.
+
+**If a table or a column was renamed in 15.1.0 or before**, the file still holds the old name in those places. Nothing
+mends it by itself: write the foreign keys and triggers anew (`DROP CONSTRAINT` and `ADD CONSTRAINT`, `DROP TRIGGER`
+and `CREATE TRIGGER`).
+
+### A name that is not there is refused, and a MERGE keeps the rules
+
+- **A statement that names a column the table does not have is refused.** `UPDATE T SET Nmae = 'x'` changed nothing
+  and reported the rows it had changed, and `INSERT INTO T (Id, Nmae) VALUES (1, 'x')` stored the row without the
+  value. The same in `DO UPDATE SET`, in `ON CONFLICT (...)` and in both halves of a `MERGE`. It is asked before the
+  first row, so a statement that finds none is refused as well.
+- **A statement gives as many values as it names columns.** A value too many was dropped, and a missing one became
+  the default or `NULL`. Without a column list the values may still end early, and the columns after them get their
+  defaults; more values than the table has columns are refused. This holds for `VALUES`, for a `SELECT` and for
+  `MERGE`. A column named twice in an `INSERT` is refused.
+- **`CREATE TABLE`, `CREATE INDEX`, `ADD CONSTRAINT`, `ALTER COLUMN ... SET DEFAULT` and a trigger's `UPDATE OF` name
+  columns that are there**, and a table has no two columns of one name. `PRIMARY KEY (Nmae)` gave a table without a key, and `CREATE INDEX ix ON T (Nmae)` an index of nothing.
+- **`MERGE ... THEN DELETE` asks the foreign keys that refer to the row.** It deleted it and left them pointing at
+  nothing. A `MERGE` or a `DO UPDATE` that changes a key does what `ON UPDATE` says, as an `UPDATE` does.
+- **The inserts and deletes of a `MERGE` fire their triggers.** Only its updates did.
+- **`MERGE` and `DO UPDATE` give the row they change a new `ROWVERSION`.** A program that compares the version did
+  not see the change.
+
+**Before you update:** a statement with such a mistake used to be carried out in part and now fails, also inside a
+trigger or a procedure that is stored in the database.
+
+### A statement is whole inside a transaction, and a primary key holds no NULL
+
+- **A statement that fails inside a transaction leaves none of its rows.** An `INSERT` of three rows that failed
+  on the third kept the first two, and a `COMMIT` after the error was handled made them permanent. The same for
+  `UPDATE`, `DELETE`, `MERGE` and `CALL`, and for a prepared statement. The transaction stays open and keeps what
+  the statements before did. Outside a transaction this was so already.
+- **A savepoint costs what changes after it.** It was a copy of everything the transaction had written, so that
+  savepoints in a long transaction took time with its square.
+- **After `TRUNCATE` and `ROLLBACK TO SAVEPOINT` the table takes new rows.** Its key counter stayed at the start,
+  and every insert was refused with "The table's key counter is behind its rows".
+- **A return to a savepoint does not forget a table that another session has created meanwhile.**
+- **A primary key holds no `NULL`** in a table created from now on, of one column or of several: `INSERT`, `UPDATE`
+  and `MERGE` are refused. It took `NULL` any number of times. A column that is declared `NULL` and is part of the
+  key is refused, and so is `DROP NOT NULL` on a key.
+- **`NULL` for a generated key is the next number**, in a table of an earlier version as well:
+  `INSERT INTO T (Id, N) VALUES (NULL, 1)`. The row was stored with `NULL` for its key and was not found by any.
+- **`NOT NULL` holds in `INSERT ... SELECT`** and where a foreign key is `ON DELETE` or `ON UPDATE` `SET NULL` or
+  `SET DEFAULT`. Both wrote `NULL` into such a column.
+- **`INSERT ... SELECT` and `MERGE` with keys of their own move the key counter behind them**, and the insert after
+  them is no longer refused. `LAST_INSERT_ROWID()` knows the last row of an `INSERT ... SELECT`, and a row that
+  `MERGE` inserts has its `ROWVERSION`.
+- **The columns of an outer join say that they may be `NULL`.** `DataTable.Load` refused a row without a partner
+  when the table had a `NOT NULL` column.
+
+**Before you update:**
+
+- **A table made by 15.1.0 or before keeps its definition**, and its key goes on taking `NULL` where it is not a
+  generated one. Give the rows a key and say `ALTER TABLE T ALTER COLUMN Id SET NOT NULL` to bring it under the rule.
+- **A dump of such a table with `NULL` in its key does not go into a new one**: the `INSERT` is refused.
+
+### An index, a join and a rollback answer as the rows do
+
+Found by a mutation study of the query engine and by asking the same question of a table with an index and of
+its copy without one. Wrong answers, all of them without an error.
+
+**Statements that did something else.**
+
+- **Two statements that differ only in a literal are two statements.** The plan cache compared them without
+  regard to case and to runs of blanks inside quotes: `INSERT INTO T VALUES ('HELLO')` after
+  `INSERT INTO T VALUES ('hello')` stored `hello` twice, and a `DELETE` repeated the one before it. Statements
+  with parameters were not touched by this.
+- **A condition on a key names a row or it does not.** `DELETE FROM T WHERE Id = 5.5` deleted row 5 and
+  `WHERE Id = 'abc'` deleted row 0; `UPDATE` and `SELECT` did the same, and so did `IN`. `Id IN (1, 1)` gave
+  the row twice and changed it twice.
+- **A row whose `BIGINT` key is changed is found by the new key.** After `UPDATE T SET Id = 100 WHERE Id = 1` nothing was
+  found by 100, and 1 gave the row whose `Id` is 100. `UPDATE T SET Id = 7` over several rows gave all of them that
+  key and no error; it is refused, and so is `NULL`. `Id = Id + 1` over a whole table works for every type of key.
+- **`UPDATE` and `DELETE` with a condition on every column of an index over several columns** failed with
+  "Object reference not set to an instance of an object".
+
+**Answers through an index.**
+
+- **`DECIMAL` and `GUID` columns sort as their values.** Their keys were text and raw bytes, so a range left rows
+  out, `MAX` was 999 where the table held 1200, and a `UNIQUE` column took 1.5 and 1.50 for two numbers. The
+  same held for 0.0 and -0.0 in `DOUBLE` and `FLOAT`.
+- **A range does not lose its end.** `Code <= 50` over a unique index left out 50, and so did `BETWEEN`.
+- **A value that the column cannot hold is compared and not converted.** `N < 5.5` left out 5, and a date column
+  compared with a time of day found nothing.
+- **An index over several columns has no entry for a row in which one of them is `NULL`**, and a range, `MIN` or
+  `MAX` over its first column did not notice. Such an index is used for a range only when its other columns
+  are `NOT NULL`. An equality on all its columns uses it as before.
+- **`MIN` and `MAX`** answered from a partial index for the whole table, and for `TIME`, `INTERVAL`,
+  `DATETIMEOFFSET` and the empty string they gave bytes or failed.
+- **`ALTER TABLE ... ALTER COLUMN ... TYPE` builds the indexes over the column anew.** They kept the keys of the
+  old type, and nothing was found through them. A change that would make two values of a unique index equal is
+  refused before anything is written.
+
+**What a rollback leaves.**
+
+- **The indexes return with the rows.** After a rolled-back `UPDATE` or `DELETE` the rows were not found through
+  any index, and after a rolled-back `INSERT` its value stayed taken. A `UNIQUE` column then accepted a
+  duplicate. The same for `TRUNCATE`, for an index created or dropped in the transaction, and for
+  `ROLLBACK TO SAVEPOINT`.
+- **A transaction begun by `await` covers its own `CREATE` and `DROP`.** After such a rollback a created table
+  stayed and a dropped one was lost, rows and all. Studio and EF Core begin their transactions so.
+- **`ROLLBACK TO SAVEPOINT` takes back a `CREATE`** and corrects `COUNT(*)` over several savepoints.
+
+**Values that are equal.**
+
+- **1, 1.0 and 1.00 are one value** for a join, `UNION`, `INTERSECT`, `EXCEPT` and `COUNT(DISTINCT)`, and equal
+  BLOBs are one for `DISTINCT` and `GROUP BY`. A join of text with a number, a date or a GUID finds what the
+  comparison finds.
+- **A `DATE` equals the `DATETIME` of its midnight.** An integer and a `DECIMAL` are compared exactly, also above
+  2^53. Two `ROWVERSION` values are equal only when they are: every one was equal to every other.
+
+**Window functions.**
+
+- **Rows that stand level in the `ORDER BY` share their frame** where the frame is a `RANGE`, which it is without a
+  frame clause: a running total gives both of them the same sum. `RANGE n PRECEDING` counts in values. It needs an
+  `ORDER BY` of one number, and anything else is refused, where it was carried out as `ROWS`.
+- **A frame that lies outside the partition is empty.** It held the first or the last row.
+- `RANK` and its like compare several `ORDER BY` columns as values. `PARTITION BY` keeps `NULL` apart from the empty
+  string and 1.5 together with 1.50. `SUM(DISTINCT x) OVER` takes a value once. `LAG` and `LEAD` read their
+  offset and default from the current row, and a negative offset looks the other way.
+
+**JSON.** `JSON_SET`, `JSON_INSERT`, `JSON_REPLACE` and `JSON_REMOVE` follow array elements (`$.tags[0]`), make
+everything a path leads through (`$.a.b.c`, where the value was lost), keep the case of a name and write numbers as
+they were. `$[0][1]`, `$."a.b"` and `$["a.b"]` are paths for every JSON function.
+
+**Before you update:**
+
+- **An index over a `DECIMAL`, `GUID`, `DOUBLE` or `FLOAT` column, or over an expression, is written anew once, when the
+  database is opened**, by a read-only connection too. It takes as long as `CREATE INDEX` for each of them. Other
+  indexes are not touched.
+- **A database whose indexes this version has written cannot be opened by 15.1.0 and before.** Keep a copy if you
+  may have to go back.
+- **A unique index in which an earlier version let two equal numbers in opens with both of them**, and refuses a
+  third. Find them with `GROUP BY ... HAVING COUNT(*) > 1`.
+
 ### Every part of a query takes part in its answer
 
 Several shapes of query gave a part of their rows and no error.

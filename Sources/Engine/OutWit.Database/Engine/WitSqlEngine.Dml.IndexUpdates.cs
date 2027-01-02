@@ -44,7 +44,7 @@ public sealed partial class WitSqlEngine
             // Add to index
             try
             {
-                secondaryIndex.Add(indexKey, primaryKey);
+                AddToIndex(indexDef, secondaryIndex, indexKey, primaryKey);
             }
             catch (InvalidOperationException)
             {
@@ -117,7 +117,7 @@ public sealed partial class WitSqlEngine
             // Remove old key if it existed
             if (oldIndexKey != null)
             {
-                secondaryIndex.Remove(oldIndexKey, primaryKey);
+                RemoveFromIndex(indexDef, secondaryIndex, oldIndexKey, primaryKey);
             }
 
             // Add new key if not null
@@ -125,15 +125,12 @@ public sealed partial class WitSqlEngine
             {
                 try
                 {
-                    secondaryIndex.Add(newIndexKey, primaryKey);
+                    AddToIndex(indexDef, secondaryIndex, newIndexKey, primaryKey);
                 }
                 catch (InvalidOperationException)
                 {
-                    // Unique index violation - rollback by re-adding old key
-                    if (oldIndexKey != null)
-                    {
-                        secondaryIndex.Add(oldIndexKey, primaryKey);
-                    }
+                    // Unique index violation. What was done to this index and to those before it is
+                    // taken back by the caller, together with the row.
                     throw new InvalidOperationException(
                         $"UNIQUE constraint failed: Index '{indexDef.Name}' on table '{tableName}'");
                 }
@@ -170,27 +167,6 @@ public sealed partial class WitSqlEngine
     /// <summary>
     /// Updates all secondary indexes after a row delete.
     /// </summary>
-    /// <summary>
-    /// Best-effort removal of the index entries a failed insert may have added.
-    /// </summary>
-    /// <remarks>
-    /// Used to compensate a rejected INSERT. Entries that were never added are simply absent, and
-    /// the row that caused the conflict carries a different row id, so its entry is not touched. A
-    /// failure while compensating must not mask the original error, so it is swallowed - the caller
-    /// is already unwinding.
-    /// </remarks>
-    private void TryRemoveIndexEntries(string tableName, DefinitionTable table, long rowId, WitSqlRow row)
-    {
-        try
-        {
-            UpdateIndexesOnDelete(tableName, table, rowId, row);
-        }
-        catch
-        {
-            // Swallowed on purpose: the original exception is the one that matters.
-        }
-    }
-
     private void UpdateIndexesOnDelete(string tableName, DefinitionTable table, long rowId, WitSqlRow oldRow)
     {
         var indexes = m_schema.GetTableIndexes(tableName);
@@ -209,7 +185,7 @@ public sealed partial class WitSqlEngine
                 continue;
 
             var primaryKey = BuildPrimaryKey(rowId);
-            secondaryIndex.Remove(indexKey, primaryKey);
+            RemoveFromIndex(indexDef, secondaryIndex, indexKey, primaryKey);
         }
     }
 

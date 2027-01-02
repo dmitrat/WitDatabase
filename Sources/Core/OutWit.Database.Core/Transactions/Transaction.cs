@@ -26,7 +26,7 @@ namespace OutWit.Database.Core.Transactions
         private readonly Dictionary<byte[], (byte[]? NewValue, byte[]? OldValue)> m_changes;
         private readonly HashSet<byte[]> m_deletedKeys;
         private readonly ByteArrayComparer m_comparer;
-        private readonly List<Savepoint> m_savepoints;
+        private readonly SavepointStack m_savepoints;
 
         #endregion
 
@@ -50,7 +50,7 @@ namespace OutWit.Database.Core.Transactions
             m_comparer = ByteArrayComparer.Default;
             m_changes = new Dictionary<byte[], (byte[]?, byte[]?)>(m_comparer);
             m_deletedKeys = new HashSet<byte[]>(m_comparer);
-            m_savepoints = new List<Savepoint>();
+            m_savepoints = new SavepointStack(m_changes, m_deletedKeys);
 
             m_journal?.BeginTransaction(transactionId);
         }
@@ -73,7 +73,7 @@ namespace OutWit.Database.Core.Transactions
             m_comparer = ByteArrayComparer.Default;
             m_changes = new Dictionary<byte[], (byte[]?, byte[]?)>(m_comparer);
             m_deletedKeys = new HashSet<byte[]>(m_comparer);
-            m_savepoints = new List<Savepoint>();
+            m_savepoints = new SavepointStack(m_changes, m_deletedKeys);
 
             m_journal?.BeginTransaction(transactionId);
         }
@@ -143,6 +143,7 @@ namespace OutWit.Database.Core.Transactions
                 oldValue = existing.OldValue;
             }
 
+            m_savepoints.BeforeChange(keyArray);
             m_deletedKeys.Remove(keyArray);
             m_changes[keyArray] = (valueArray, oldValue);
             m_journal?.LogPut(TransactionId, key, value, oldValue ?? ReadOnlySpan<byte>.Empty);
@@ -180,6 +181,7 @@ namespace OutWit.Database.Core.Transactions
 
             bool exists = oldValue != null || m_changes.ContainsKey(keyArray);
 
+            m_savepoints.BeforeChange(keyArray);
             m_changes[keyArray] = (null, oldValue);
             m_deletedKeys.Add(keyArray);
             m_journal?.LogDelete(TransactionId, key, oldValue ?? ReadOnlySpan<byte>.Empty);
@@ -289,13 +291,8 @@ namespace OutWit.Database.Core.Transactions
         public void CreateSavepoint(string name)
         {
             ThrowIfNotActive();
-            ValidateSavepointName(name);
 
-            if (m_savepoints.Any(sp => sp.Name == name))
-                throw new ArgumentException($"Savepoint '{name}' already exists.", nameof(name));
-
-            var savepoint = new Savepoint(name, m_changes, m_deletedKeys);
-            m_savepoints.Add(savepoint);
+            m_savepoints.Create(name);
         }
 
         /// <inheritdoc/>
@@ -310,29 +307,15 @@ namespace OutWit.Database.Core.Transactions
         public void RollbackToSavepoint(string name)
         {
             ThrowIfNotActive();
-            ValidateSavepointName(name);
-
-            var index = m_savepoints.FindIndex(sp => sp.Name == name);
-            if (index < 0)
-                throw new ArgumentException($"Savepoint '{name}' does not exist.", nameof(name));
-
-            var savepoint = m_savepoints[index];
 
             // What the journal has already been told about each key. Put and Delete log eagerly, at
             // the moment they are called, while the store itself is not touched until Commit - so
             // restoring the in-memory change set is not enough on its own. Without the compensation
             // below, recovery replayed writes the transaction had discarded before it committed.
-            var logged = new Dictionary<byte[], (byte[]? Value, byte[]? Original)>(m_comparer);
-            foreach (var (key, (newValue, oldValue)) in m_changes)
-                logged[key] = (newValue, oldValue);
-
-            savepoint.Restore(m_changes, m_deletedKeys);
+            var logged = m_savepoints.RollbackTo(name);
 
             if (m_journal != null)
                 CompensateJournal(logged);
-
-            // Remove all savepoints created after this one
-            m_savepoints.RemoveRange(index + 1, m_savepoints.Count - index - 1);
         }
 
         /// <summary>
@@ -349,7 +332,7 @@ namespace OutWit.Database.Core.Transactions
         /// correct compensation is not a delete - it is a put of the value the store held when the
         /// transaction first touched it, which is exactly what OldValue records.
         /// </remarks>
-        private void CompensateJournal(Dictionary<byte[], (byte[]? Value, byte[]? Original)> logged)
+        private void CompensateJournal(IReadOnlyDictionary<byte[], (byte[]? NewValue, byte[]? OldValue)> logged)
         {
             foreach (var (key, (loggedValue, original)) in logged)
             {
@@ -390,14 +373,8 @@ namespace OutWit.Database.Core.Transactions
         public void ReleaseSavepoint(string name)
         {
             ThrowIfNotActive();
-            ValidateSavepointName(name);
 
-            var index = m_savepoints.FindIndex(sp => sp.Name == name);
-            if (index < 0)
-                throw new ArgumentException($"Savepoint '{name}' does not exist.", nameof(name));
-
-            // Remove this savepoint and all savepoints created after it
-            m_savepoints.RemoveRange(index, m_savepoints.Count - index);
+            m_savepoints.Release(name);
         }
 
         /// <inheritdoc/>
@@ -411,16 +388,7 @@ namespace OutWit.Database.Core.Transactions
         /// <inheritdoc/>
         public bool HasSavepoint(string name)
         {
-            if (string.IsNullOrEmpty(name))
-                return false;
-
-            return m_savepoints.Any(sp => sp.Name == name);
-        }
-
-        private static void ValidateSavepointName(string name)
-        {
-            if (string.IsNullOrEmpty(name))
-                throw new ArgumentNullException(nameof(name), "Savepoint name cannot be null or empty.");
+            return m_savepoints.Contains(name);
         }
 
         #endregion
@@ -625,7 +593,7 @@ namespace OutWit.Database.Core.Transactions
         public WitIsolationLevel IsolationLevel { get; }
 
         /// <inheritdoc/>
-        public IReadOnlyList<string> Savepoints => m_savepoints.Select(sp => sp.Name).ToList().AsReadOnly();
+        public IReadOnlyList<string> Savepoints => m_savepoints.Names;
 
         #endregion
 

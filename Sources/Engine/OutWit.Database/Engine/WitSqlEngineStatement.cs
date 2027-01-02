@@ -125,7 +125,16 @@ public sealed class WitSqlEngineStatement : IDisposable
         
         ClearParameters();
         SetParameters(parameters);
-        return Execute(cancellationToken);
+
+        try
+        {
+            return Execute(cancellationToken);
+        }
+        finally
+        {
+            // They belong to this execution: the next one without parameters must not find them.
+            m_parameters.Clear();
+        }
     }
 
     #endregion
@@ -274,6 +283,9 @@ public sealed class WitSqlEngineStatement : IDisposable
 
     private WitSqlResult ExecuteInternal(ContextExecution context, CancellationToken cancellationToken)
     {
+        var engine = m_database as WitSqlEngine;
+        engine?.JoinTransaction();
+
         var executor = new StatementExecutor(context);
 
         WitSqlResult? result = null;
@@ -281,7 +293,7 @@ public sealed class WitSqlEngineStatement : IDisposable
         {
             result?.Dispose();
             cancellationToken.ThrowIfCancellationRequested();
-            result = executor.Execute(statement);
+            result = engine?.ExecuteInTransaction(executor, statement) ?? executor.Execute(statement);
         }
 
         // The engine's own execute path publishes these after running; this one did not, so the

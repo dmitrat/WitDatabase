@@ -13,11 +13,12 @@ namespace OutWit.Database.Tests.AuditVerification;
 /// result rather than a missing one, on every read path, with nothing raised anywhere.
 /// </para>
 /// <para>
-/// <b>How a column gets into that state.</b> <c>DROP COLUMN</c> and <c>RENAME COLUMN</c> leave every
-/// expression that named the old column dangling - a defect recorded in
-/// <c>ColumnRenameAndDropFindingsTests</c> and still open. For a <c>CHECK</c> that makes the table
-/// unwritable, loudly. For a computed column it made the table answer NULL for that column on every
-/// row, quietly, which is how it stayed unnoticed. Same broken schema, two different stories.
+/// <b>How a column gets into that state.</b> In 15.1.0 and before <c>DROP COLUMN</c> and
+/// <c>RENAME COLUMN</c> left every expression that named the old column dangling, and a file written
+/// then may hold one. For a <c>CHECK</c> that made the table unwritable, loudly. For a computed column it
+/// made the table answer NULL for that column on every row, quietly, which is how it stayed unnoticed.
+/// Same broken schema, two different stories. Now the one refuses and the other carries the name along,
+/// see <c>ColumnRenameAndDropFindingsTests</c>, and this fixture declares a column over nothing.
 /// </para>
 /// <para>
 /// The unknown-function route into the same state is now closed one step earlier -
@@ -42,6 +43,17 @@ public sealed class ComputedColumnFailureFindingsTests : WitSqlEngineTestsBase
 
     #endregion
 
+    #region Tools
+
+    private void LoseTheColumn()
+    {
+        m_engine.Execute("ALTER TABLE D DROP COLUMN W");
+        m_engine.Execute("ALTER TABLE D DROP COLUMN U");
+        m_engine.Execute("ALTER TABLE D ADD COLUMN W AS (V + U)");
+    }
+
+    #endregion
+
     #region Tests
 
     /// <summary>
@@ -58,12 +70,12 @@ public sealed class ComputedColumnFailureFindingsTests : WitSqlEngineTestsBase
     }
 
     /// <summary>
-    /// After <c>DROP COLUMN</c> the read must report the broken column, not answer NULL.
+    /// The read must report the broken column, not answer NULL.
     /// </summary>
     [Test]
     public void ADanglingComputedColumnIsReportedOnAScanTest()
     {
-        m_engine.Execute("ALTER TABLE D DROP COLUMN U");
+        LoseTheColumn();
 
         Assert.That(() => m_engine.Query("SELECT W FROM D"),
             Throws.InstanceOf<InvalidOperationException>().With.Message.Contains("D.W"),
@@ -76,22 +88,32 @@ public sealed class ComputedColumnFailureFindingsTests : WitSqlEngineTestsBase
     [Test]
     public void ADanglingComputedColumnIsReportedOnSelectStarTest()
     {
-        m_engine.Execute("ALTER TABLE D DROP COLUMN U");
+        LoseTheColumn();
 
         Assert.That(() => m_engine.Query("SELECT * FROM D"),
             Throws.InstanceOf<InvalidOperationException>());
     }
 
     /// <summary>
-    /// <c>RENAME COLUMN</c> reaches the same state by the other door.
+    /// <c>RENAME COLUMN</c> does not lead there any more: the computed column goes along.
     /// </summary>
     [Test]
-    public void ARenamedColumnUnderneathIsReportedTest()
+    public void ARenamedColumnUnderneathGoesAlongTest()
     {
         m_engine.Execute("ALTER TABLE D RENAME COLUMN U TO Q");
 
-        Assert.That(() => m_engine.Query("SELECT W FROM D"),
-            Throws.InstanceOf<InvalidOperationException>().With.Message.Contains("D.W"));
+        Assert.That(m_engine.Query("SELECT W FROM D WHERE Id = 1")[0][0].AsInt64(), Is.EqualTo(15));
+    }
+
+    /// <summary>
+    /// Nor does <c>DROP COLUMN</c>, which refuses.
+    /// </summary>
+    [Test]
+    public void AColumnUnderneathIsNotDroppedTest()
+    {
+        Assert.That(() => m_engine.Execute("ALTER TABLE D DROP COLUMN U"),
+            Throws.InstanceOf<InvalidOperationException>().With.Message.Contains("'W'"));
+        Assert.That(m_engine.Query("SELECT W FROM D WHERE Id = 1")[0][0].AsInt64(), Is.EqualTo(15));
     }
 
     /// <summary>
@@ -107,7 +129,7 @@ public sealed class ComputedColumnFailureFindingsTests : WitSqlEngineTestsBase
     public void ADanglingComputedColumnIsReportedThroughAnIndexTest()
     {
         m_engine.Execute("CREATE INDEX IX ON D (V)");
-        m_engine.Execute("ALTER TABLE D DROP COLUMN U");
+        LoseTheColumn();
 
         Assert.That(() => m_engine.Query("SELECT W FROM D WHERE V = 10"),
             Throws.InstanceOf<InvalidOperationException>().With.Message.Contains("D.W"),
@@ -124,7 +146,7 @@ public sealed class ComputedColumnFailureFindingsTests : WitSqlEngineTestsBase
     [Test]
     public void TheReportNamesTheUnderlyingCauseTest()
     {
-        m_engine.Execute("ALTER TABLE D DROP COLUMN U");
+        LoseTheColumn();
 
         var message = Assert.Catch<InvalidOperationException>(
             () => m_engine.Query("SELECT W FROM D"))!.Message;

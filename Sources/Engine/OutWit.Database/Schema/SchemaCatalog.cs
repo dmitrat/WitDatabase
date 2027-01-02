@@ -91,11 +91,10 @@ public sealed partial class SchemaCatalog : IDisposable
     /// <c>System.Transactions.Transaction.Current</c>, and for the same reason.
     /// </para>
     /// <para>
-    /// The limit, stated rather than discovered later: a caller that opens its transaction on one
-    /// execution flow and runs DDL on an unrelated one is not covered - the value does not flow
-    /// there, and such a caller falls back to the direct store write, which is what every caller did
-    /// before. An <c>ITransaction</c> is not thread-safe and neither is a <c>DbConnection</c>, so
-    /// that caller is already outside the contract.
+    /// The value set inside an <c>async</c> method is gone when the method returns, so a transaction
+    /// begun by <c>await</c> was not here for the statements after it: their DDL went past the
+    /// transaction and stayed after a rollback. A session therefore names its transaction again before
+    /// every statement - see <c>WitSqlEngine.JoinTransaction</c>.
     /// </para>
     /// </remarks>
     public ITransaction? AmbientTransaction
@@ -142,6 +141,7 @@ public sealed partial class SchemaCatalog : IDisposable
         if (transaction != null)
         {
             transaction.Put(key, value);
+            CountSchemaWrite(transaction);
             return;
         }
 
@@ -195,6 +195,7 @@ public sealed partial class SchemaCatalog : IDisposable
         if (transaction != null)
         {
             transaction.Delete(key);
+            CountSchemaWrite(transaction);
             return;
         }
 
@@ -467,11 +468,7 @@ public sealed partial class SchemaCatalog : IDisposable
 
     private void SaveTableRowId(string tableName, long rowId, ITransaction? transaction)
     {
-        // Build key: "$schema:_rowid:{tableName}"
-        var tableNameBytes = Encoding.UTF8.GetBytes(tableName);
-        var keyBytes = new byte[ROWID_PREFIX_BYTES.Length + tableNameBytes.Length];
-        ROWID_PREFIX_BYTES.CopyTo(keyBytes, 0);
-        tableNameBytes.CopyTo(keyBytes, ROWID_PREFIX_BYTES.Length);
+        var keyBytes = RowIdKey(tableName);
 
         Span<byte> rowIdBytes = stackalloc byte[8];
         System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(rowIdBytes, rowId);
@@ -500,12 +497,22 @@ public sealed partial class SchemaCatalog : IDisposable
             transaction.Put(keyBytes.AsSpan(), rowIdBytes);
     }
 
-    private void LoadTableRowId(string tableName)
+    /// <summary>
+    /// The key of the record that holds a table's row ID counter: "$schema:_rowid:{tableName}".
+    /// </summary>
+    private static byte[] RowIdKey(string tableName)
     {
         var tableNameBytes = Encoding.UTF8.GetBytes(tableName);
         var keyBytes = new byte[ROWID_PREFIX_BYTES.Length + tableNameBytes.Length];
         ROWID_PREFIX_BYTES.CopyTo(keyBytes, 0);
         tableNameBytes.CopyTo(keyBytes, ROWID_PREFIX_BYTES.Length);
+
+        return keyBytes;
+    }
+
+    private void LoadTableRowId(string tableName)
+    {
+        var keyBytes = RowIdKey(tableName);
 
         var rowIdData = GetSchemaRecord(keyBytes.AsSpan());
         if (rowIdData != null && rowIdData.Length == 8)
@@ -516,12 +523,7 @@ public sealed partial class SchemaCatalog : IDisposable
 
     private void DeleteTableRowId(string tableName)
     {
-        var tableNameBytes = Encoding.UTF8.GetBytes(tableName);
-        var keyBytes = new byte[ROWID_PREFIX_BYTES.Length + tableNameBytes.Length];
-        ROWID_PREFIX_BYTES.CopyTo(keyBytes, 0);
-        tableNameBytes.CopyTo(keyBytes, ROWID_PREFIX_BYTES.Length);
-
-        DeleteSchemaRecord(keyBytes.AsSpan());
+        DeleteSchemaRecord(RowIdKey(tableName));
         m_tableRowIds.Remove(tableName);
     }
 

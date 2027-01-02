@@ -56,7 +56,9 @@ namespace OutWit.Database.Iterators
         /// Creates a new row with aliased column names (e.g., "Id" -> "A.Id").
         /// Also keeps the original column names for unqualified access.
         /// </summary>
-        private WitSqlRow CreateAliasedRow(WitSqlRow sourceRow)
+        /// <param name="sourceRow">The row with the names of the table's columns.</param>
+        /// <param name="alias">The alias of the table, or its name.</param>
+        internal static WitSqlRow CreateAliasedRow(WitSqlRow sourceRow, string alias)
         {
             var sourceNames = sourceRow.ColumnNames;
             var sourceValues = sourceRow.Values;
@@ -72,7 +74,7 @@ namespace OutWit.Database.Iterators
                 var originalName = sourceNames[i];
                 
                 // Aliased name (e.g., "A.Id")
-                names[i] = $"{m_alias}.{originalName}";
+                names[i] = $"{alias}.{originalName}";
                 values[i] = sourceValues[i];
                 
                 // Original name (e.g., "Id") for unqualified access
@@ -100,7 +102,7 @@ namespace OutWit.Database.Iterators
             if (!m_source.MoveNext())
                 return false;
             
-            m_current = CreateAliasedRow(m_source.Current);
+            m_current = CreateAliasedRow(m_source.Current, m_alias);
             return true;
         }
 

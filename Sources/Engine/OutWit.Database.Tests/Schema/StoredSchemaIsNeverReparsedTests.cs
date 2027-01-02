@@ -35,7 +35,6 @@ public class StoredSchemaIsNeverReparsedTests
     /// </summary>
     private static readonly (string File, string Reason)[] ALLOWED =
     [
-        ("WitSqlEngine.cs", "parses SQL handed in by the caller - not stored schema"),
         ("WitSqlEngine.Query.cs", "parses SQL handed in by the caller - not stored schema"),
         ("DefinitionView.cs", "ResolveQuery: the legacy fallback for a view written before 9.0.0"),
         ("DefinitionIndex.cs", "ResolveWhere / ResolveColumnExpression: legacy fallbacks"),
@@ -91,12 +90,12 @@ public class StoredSchemaIsNeverReparsedTests
 
         var found = Directory
             .EnumerateFiles(root!, "*.cs", SearchOption.AllDirectories)
-            .Where(file => Path.GetFileName(file) == "WitSqlEngine.cs")
+            .Where(file => Path.GetFileName(file) == "WitSqlEngine.Query.cs")
             .SelectMany(File.ReadAllLines)
             .Count(line => line.Contains("WitSql.Parse("));
 
         Assert.That(found, Is.GreaterThan(0),
-            "the scan found no parse in WitSqlEngine.cs, where one certainly is - so it is looking " +
+            "the scan found no parse in WitSqlEngine.Query.cs, where one certainly is - so it is looking " +
             "in the wrong place and the check above proves nothing");
     }
 

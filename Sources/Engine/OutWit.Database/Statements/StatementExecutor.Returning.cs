@@ -1,7 +1,9 @@
 using OutWit.Database.Definitions;
 using OutWit.Database.Expressions;
+using OutWit.Database.Iterators;
 using OutWit.Database.Parser.Expressions;
 using OutWit.Database.Parser.Schema.Clauses;
+using OutWit.Database.Query;
 using OutWit.Database.Sql;
 using OutWit.Database.Types;
 using OutWit.Database.Values;
@@ -18,8 +20,11 @@ public sealed partial class StatementExecutor
     /// <summary>
     /// Builds a row for RETURNING clause based on the source row and select list.
     /// </summary>
-    private WitSqlRow BuildReturningRow(WitSqlRow sourceRow, IReadOnlyList<ClauseSelectItem> returningClause, DefinitionTable table)
+    private WitSqlRow BuildReturningRow(WitSqlRow sourceRow, IReadOnlyList<ClauseSelectItem> returningClause, DefinitionTable table,
+        string? alias = null)
     {
+        sourceRow = NameForSubqueries(sourceRow, returningClause.Select(item => item.Expression), alias ?? table.Name);
+
         var evaluator = new ExpressionEvaluator(m_context);
         var values = new List<WitSqlValue>();
         var names = new List<string>();
@@ -47,6 +52,13 @@ public sealed partial class StatementExecutor
 
         return new WitSqlRow([.. values], [.. names]);
     }
+
+    /// <summary>
+    /// A row whose columns go by <c>alias.column</c> as well, when one of the expressions it is given to
+    /// holds a subquery: that one knows the row by such names only.
+    /// </summary>
+    private static WitSqlRow NameForSubqueries(WitSqlRow row, IEnumerable<WitSqlExpression?> expressions, string alias) =>
+        expressions.Any(SubqueryReferences.AreIn) ? IteratorAlias.CreateAliasedRow(row, alias) : row;
 
     /// <summary>
     /// Builds the schema for RETURNING clause.

@@ -4,6 +4,7 @@ using OutWit.Database.Interfaces;
 using OutWit.Database.Parser.Expressions;
 using OutWit.Database.Parser.Schema.Types;
 using OutWit.Database.Sql;
+using OutWit.Database.Types;
 using OutWit.Database.Values;
 
 namespace OutWit.Database.Iterators;
@@ -31,8 +32,11 @@ public sealed class IteratorHashJoin : IteratorBase
     private readonly WitSqlExpression? m_residualCondition;
     private readonly ExpressionEvaluator m_evaluator;
     private readonly bool m_buildIsLeft;
+    private readonly JoinRowBuilder m_rows;
 
     private Dictionary<HashKey, List<WitSqlRow>>? m_hashTable;
+    private HashSet<WitSqlType>[] m_buildFamilies = [];
+    private Dictionary<HashKey, List<WitSqlRow>>? m_mixedMatches;
     private IEnumerator<WitSqlRow>? m_currentMatches;
     private WitSqlRow m_currentProbeRow;
     private bool m_probeRowMatched;
@@ -89,22 +93,13 @@ public sealed class IteratorHashJoin : IteratorBase
         m_residualCondition = residualCondition;
         m_evaluator = new ExpressionEvaluator(context);
 
-        Schema = BuildSchema(left.Schema, right.Schema);
+        m_rows = new JoinRowBuilder(left.Schema, right.Schema);
+        Schema = JoinSchema.Build(left.Schema, right.Schema, joinType);
     }
 
     #endregion
 
     #region Functions
-
-    private static IReadOnlyList<WitSqlColumnInfo> BuildSchema(
-        IReadOnlyList<WitSqlColumnInfo> leftSchema,
-        IReadOnlyList<WitSqlColumnInfo> rightSchema)
-    {
-        var schema = new List<WitSqlColumnInfo>(leftSchema.Count + rightSchema.Count);
-        schema.AddRange(leftSchema);
-        schema.AddRange(rightSchema);
-        return schema;
-    }
 
     private HashKey ComputeHashKey(WitSqlRow row, bool isBuildSide)
     {
@@ -145,100 +140,56 @@ public sealed class IteratorHashJoin : IteratorBase
         return new HashKey(values);
     }
 
-    private WitSqlRow CombineRows(WitSqlRow probeRow, WitSqlRow buildRow)
+    private void NoteBuildFamilies(HashKey key)
     {
-        // If build side is left, result is (build, probe) = (left, right)
-        // If build side is right, result is (probe, build) = (left, right)
-        var leftRow = m_buildIsLeft ? buildRow : probeRow;
-        var rightRow = m_buildIsLeft ? probeRow : buildRow;
-
-        return CombineLeftRight(leftRow, rightRow);
+        for (var i = 0; i < m_buildFamilies.Length; i++)
+            m_buildFamilies[i].Add(key[i].HashFamily);
     }
 
-    private WitSqlRow CombineLeftRight(WitSqlRow left, WitSqlRow right)
+    /// <summary>
+    /// Finds the build rows whose key equals the one of a probe row.
+    /// </summary>
+    /// <remarks>
+    /// Values of one family that are equal have the same hash, and a lookup finds them. Values of two
+    /// families can be equal as well - the text '5' and the number 5, a date and the text that reads as
+    /// it - and have no hash in common, so where the sides of a join differ in type the keys are
+    /// compared one by one, once for every key of the probe side.
+    /// </remarks>
+    private List<WitSqlRow>? FindMatches(HashKey key)
     {
-        var leftSchema = m_buildIsLeft ? m_buildSide.Schema : m_probeSide.Schema;
-        var rightSchema = m_buildIsLeft ? m_probeSide.Schema : m_buildSide.Schema;
+        if (!IsMixed(key))
+            return m_hashTable!.GetValueOrDefault(key);
 
-        var columnCount = 0;
-        foreach (var col in leftSchema)
-            columnCount += col.TableName != null ? 2 : 1;
-        foreach (var col in rightSchema)
-            columnCount += col.TableName != null ? 2 : 1;
+        m_mixedMatches ??= new Dictionary<HashKey, List<WitSqlRow>>();
 
-        var columns = new string[columnCount];
-        var values = new WitSqlValue[columnCount];
-        var index = 0;
-
-        AddColumnsFromSchema(leftSchema, left, columns, values, ref index);
-        AddColumnsFromSchema(rightSchema, right, columns, values, ref index);
-
-        return new WitSqlRow(values, columns);
-    }
-
-    private static void AddColumnsFromSchema(
-        IReadOnlyList<WitSqlColumnInfo> schema,
-        WitSqlRow row,
-        string[] columns,
-        WitSqlValue[] values,
-        ref int index)
-    {
-        foreach (var col in schema)
+        if (!m_mixedMatches.TryGetValue(key, out var matches))
         {
-            WitSqlValue value;
-            var qualifiedName = col.TableName != null ? $"{col.TableName}.{col.Name}" : null;
-
-            if (qualifiedName != null && row.TryGetValue(qualifiedName, out value))
-            {
-                // Found by qualified name
-            }
-            else if (row.TryGetValue(col.Name, out value))
-            {
-                // Found by simple name
-            }
-            else
-            {
-                value = WitSqlValue.Null;
-            }
-
-            columns[index] = col.Name;
-            values[index] = value;
-            index++;
-
-            if (col.TableName != null)
-            {
-                columns[index] = qualifiedName!;
-                values[index] = value;
-                index++;
-            }
-        }
-    }
-
-    private WitSqlRow CreateNullBuildRow()
-    {
-        var columnCount = 0;
-        foreach (var col in m_buildSide.Schema)
-            columnCount += col.TableName != null ? 2 : 1;
-
-        var columns = new string[columnCount];
-        var values = new WitSqlValue[columnCount];
-        var index = 0;
-
-        foreach (var col in m_buildSide.Schema)
-        {
-            columns[index] = col.Name;
-            values[index] = WitSqlValue.Null;
-            index++;
-
-            if (col.TableName != null)
-            {
-                columns[index] = $"{col.TableName}.{col.Name}";
-                values[index] = WitSqlValue.Null;
-                index++;
-            }
+            matches = m_hashTable!.Where(pair => pair.Key.Equals(key)).SelectMany(pair => pair.Value).ToList();
+            m_mixedMatches[key] = matches;
         }
 
-        return new WitSqlRow(values, columns);
+        return matches;
+    }
+
+    private bool IsMixed(HashKey key)
+    {
+        for (var i = 0; i < m_buildFamilies.Length; i++)
+        {
+            var families = m_buildFamilies[i];
+
+            if (families.Count > 1 || !families.Contains(key[i].HashFamily))
+                return families.Count > 0;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// The row of a probe row and its partner, in the order the query writes the sides.
+    /// </summary>
+    private WitSqlRow CombineRows(WitSqlRow probeRow, WitSqlRow? buildRow)
+    {
+        return m_buildIsLeft ? m_rows.Combine(buildRow, probeRow) : m_rows.Combine(probeRow, buildRow);
     }
 
     private bool MatchesResidualCondition(WitSqlRow combined)
@@ -284,6 +235,8 @@ public sealed class IteratorHashJoin : IteratorBase
 
         // Build phase: create hash table from build side
         m_hashTable = new Dictionary<HashKey, List<WitSqlRow>>();
+        m_mixedMatches = null;
+        m_buildFamilies = m_joinKeys.Select(_ => new HashSet<WitSqlType>()).ToArray();
 
         while (m_buildSide.MoveNext())
         {
@@ -298,6 +251,7 @@ public sealed class IteratorHashJoin : IteratorBase
             {
                 bucket = new List<WitSqlRow>();
                 m_hashTable[key] = bucket;
+                NoteBuildFamilies(key);
             }
             bucket.Add(row);
         }
@@ -317,7 +271,7 @@ public sealed class IteratorHashJoin : IteratorBase
         // For LEFT JOIN, emit unmatched probe row
         if (m_joinType == JoinType.Left && !m_probeRowMatched && !m_probeExhausted && m_currentMatches != null)
         {
-            m_current = CombineRows(m_currentProbeRow, CreateNullBuildRow());
+            m_current = CombineRows(m_currentProbeRow, null);
             m_currentMatches = null;
             return true;
         }
@@ -335,13 +289,13 @@ public sealed class IteratorHashJoin : IteratorBase
             {
                 if (m_joinType == JoinType.Left)
                 {
-                    m_current = CombineRows(m_currentProbeRow, CreateNullBuildRow());
+                    m_current = CombineRows(m_currentProbeRow, null);
                     return true;
                 }
                 continue;
             }
 
-            if (m_hashTable!.TryGetValue(key, out var matches))
+            if (FindMatches(key) is { } matches)
             {
                 m_currentMatches = matches.GetEnumerator();
                 if (TryGetNextMatch())
@@ -351,7 +305,7 @@ public sealed class IteratorHashJoin : IteratorBase
             // No matches found for this probe row
             if (m_joinType == JoinType.Left)
             {
-                m_current = CombineRows(m_currentProbeRow, CreateNullBuildRow());
+                m_current = CombineRows(m_currentProbeRow, null);
                 return true;
             }
         }
@@ -367,6 +321,7 @@ public sealed class IteratorHashJoin : IteratorBase
         m_buildSide.Reset();
         m_probeSide.Reset();
         m_hashTable = null;
+        m_mixedMatches = null;
         m_currentMatches = null;
         m_probeRowMatched = false;
         m_probeExhausted = false;
@@ -453,6 +408,8 @@ public sealed class IteratorHashJoin : IteratorBase
         }
 
         public bool HasNull => m_hasNull;
+
+        public WitSqlValue this[int index] => index == 0 ? m_v0 : m_extra![index - 1];
 
         public bool Equals(HashKey other)
         {

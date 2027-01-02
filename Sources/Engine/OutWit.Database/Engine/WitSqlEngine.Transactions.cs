@@ -11,10 +11,9 @@ public sealed partial class WitSqlEngine
     #region Fields for Savepoint Tracking
 
     /// <summary>
-    /// Tracks row count deltas per table since the last savepoint.
-    /// Key = table name, Value = delta (positive for inserts, negative for deletes).
+    /// The savepoints of the current transaction, the oldest first.
     /// </summary>
-    private Dictionary<string, long>? m_rowCountDeltaSinceSavepoint;
+    private readonly List<TransactionSavepoint> m_savepoints = [];
 
     #endregion
 
@@ -40,7 +39,8 @@ public sealed partial class WitSqlEngine
             throw new InvalidOperationException("A transaction is already active. Commit or rollback it first.");
 
         m_currentTransaction = m_database.BeginTransaction(isolationLevel);
-        m_rowCountDeltaSinceSavepoint = null;
+        m_savepoints.Clear();
+        m_indexChanges.Clear();
 
         // The catalog writes its records through this from here until the transaction ends. Without
         // it every schema write is an autocommit Put that asks for the write lock this transaction
@@ -83,7 +83,8 @@ public sealed partial class WitSqlEngine
 
         m_currentTransaction.Dispose();
         m_currentTransaction = null;
-        m_rowCountDeltaSinceSavepoint = null;
+        m_savepoints.Clear();
+        m_indexChanges.Clear();
         m_schema.AmbientTransaction = null;
     }
 
@@ -98,7 +99,7 @@ public sealed partial class WitSqlEngine
         m_currentTransaction.Rollback();
         m_currentTransaction.Dispose();
         m_currentTransaction = null;
-        m_rowCountDeltaSinceSavepoint = null;
+        m_savepoints.Clear();
         m_schema.AmbientTransaction = null;
 
         // The whole catalog, not only the row counters. A rolled-back transaction may have created
@@ -107,6 +108,44 @@ public sealed partial class WitSqlEngine
         // store does not have. Reloading the counters alone is what let a rolled-back CREATE TABLE
         // leave its table behind and a rolled-back DROP TABLE lose one for good.
         m_schema.ReloadFromStore();
+
+        // The indexes are stores of their own, and a transaction does not reach them: what it wrote
+        // there is taken back entry by entry, now that the rows and the catalogue are as they were.
+        UndoIndexChanges(0);
+    }
+
+    /// <summary>
+    /// Names this session's transaction to the catalogue before a statement runs.
+    /// </summary>
+    /// <remarks>
+    /// The catalogue is shared and finds the transaction through the execution flow, and the value does
+    /// not survive the return from an <c>async</c> method. Begun by <c>await</c>, as Studio and EF Core
+    /// do it, a transaction did not cover its own DDL: a table created in it stayed after the rollback,
+    /// and one dropped in it was lost. It works the other way round as well: a transaction another
+    /// session began in this flow is not this session's.
+    /// </remarks>
+    internal void JoinTransaction()
+    {
+        m_schema.AmbientTransaction = m_currentTransaction;
+    }
+
+    /// <summary>
+    /// Rolls back a transaction that is still open when the engine is closed.
+    /// </summary>
+    private void RollbackOnClose()
+    {
+        if (m_currentTransaction == null)
+            return;
+
+        try
+        {
+            Rollback();
+        }
+        catch
+        {
+            // Best effort, as the flush below is: the database may have been closed already, and a
+            // storage without synchronous operations cannot be read here.
+        }
     }
 
     #endregion
@@ -126,8 +165,8 @@ public sealed partial class WitSqlEngine
         {
             txWithSavepoints.CreateSavepoint(name);
             
-            // Start tracking row count deltas from this savepoint
-            m_rowCountDeltaSinceSavepoint = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            m_savepoints.Add(new TransactionSavepoint(
+                name, m_indexChanges.Count, m_schema.SchemaWritesOf(m_currentTransaction)));
         }
         else
         {
@@ -147,7 +186,7 @@ public sealed partial class WitSqlEngine
         if (m_currentTransaction is ITransactionWithSavepoints txWithSavepoints)
         {
             txWithSavepoints.ReleaseSavepoint(name);
-            // Keep tracking - there might be nested savepoints or more operations
+            ForgetSavepoint(name);
         }
         else
         {
@@ -168,20 +207,7 @@ public sealed partial class WitSqlEngine
         {
             txWithSavepoints.RollbackToSavepoint(name);
             
-            // Revert the row count cache using tracked deltas - O(modified tables), not O(rows)
-            if (m_rowCountDeltaSinceSavepoint != null)
-            {
-                foreach (var (tableName, delta) in m_rowCountDeltaSinceSavepoint)
-                {
-                    // Subtract the delta to revert to savepoint state
-                    // If delta was +2 (2 inserts), we subtract 2
-                    // If delta was -1 (1 delete), we add 1 back
-                    m_schema.AdjustRowCountCache(tableName, -delta);
-                }
-                
-                // Reset tracking for potential future savepoints
-                m_rowCountDeltaSinceSavepoint.Clear();
-            }
+            ReturnToSavepoint(name);
         }
         else
         {
@@ -190,24 +216,86 @@ public sealed partial class WitSqlEngine
     }
 
     /// <summary>
-    /// Tracks a row count change for savepoint rollback support.
-    /// Called internally by DML operations when a savepoint is active.
+    /// Brings the catalogue, the row counts and the indexes back to a savepoint, after the rows.
     /// </summary>
-    /// <param name="tableName">The table that was modified.</param>
-    /// <param name="delta">The row count change (+1 for insert, -1 for delete).</param>
-    internal void TrackRowCountDelta(string tableName, long delta)
+    private void ReturnToSavepoint(string name)
     {
-        if (m_rowCountDeltaSinceSavepoint == null)
+        var position = m_savepoints.FindIndex(savepoint => savepoint.Name == name);
+        if (position < 0)
             return;
-            
-        if (m_rowCountDeltaSinceSavepoint.TryGetValue(tableName, out var current))
+
+        var target = m_savepoints[position];
+
+        if (m_schema.SchemaWritesOf(m_currentTransaction!) != target.SchemaWrites)
         {
-            m_rowCountDeltaSinceSavepoint[tableName] = current + delta;
+            // Something was created, altered or dropped since, and went into the transaction. Only
+            // then: the dictionaries are shared, and this transaction may see an older state of them.
+            m_schema.ReloadFromStore();
         }
         else
         {
-            m_rowCountDeltaSinceSavepoint[tableName] = delta;
+            foreach (var savepoint in m_savepoints.Skip(position))
+            {
+                foreach (var (tableName, delta) in savepoint.RowCounts)
+                    m_schema.AdjustRowCountCache(tableName, -delta);
+
+                foreach (var tableName in savepoint.RowIds)
+                    m_schema.SettleRowId(tableName, m_currentTransaction!);
+            }
         }
+
+        // The savepoint itself stays and can be returned to again; those after it are gone.
+        m_savepoints.RemoveRange(position + 1, m_savepoints.Count - position - 1);
+        target.ForgetRows();
+
+        UndoIndexChanges(target.IndexPosition);
+    }
+
+    /// <summary>
+    /// Forgets a released savepoint and those after it, leaving their rows to the one before.
+    /// </summary>
+    private void ForgetSavepoint(string name)
+    {
+        var position = m_savepoints.FindIndex(savepoint => savepoint.Name == name);
+        if (position < 0)
+            return;
+
+        if (position > 0)
+        {
+            var previous = m_savepoints[position - 1];
+
+            foreach (var savepoint in m_savepoints.Skip(position))
+            {
+                foreach (var (tableName, delta) in savepoint.RowCounts)
+                    previous.CountRows(tableName, delta);
+
+                foreach (var tableName in savepoint.RowIds)
+                    previous.MoveRowId(tableName);
+            }
+        }
+
+        m_savepoints.RemoveRange(position, m_savepoints.Count - position);
+    }
+
+    /// <summary>
+    /// Notes rows gained or lost, so that a return to a savepoint can correct the row count.
+    /// </summary>
+    /// <param name="tableName">The table that was modified.</param>
+    /// <param name="delta">The row count change (+1 for insert, -1 for delete).</param>
+    private void CountRowsSinceSavepoint(string tableName, long delta)
+    {
+        if (m_savepoints.Count > 0)
+            m_savepoints[^1].CountRows(tableName, delta);
+    }
+
+    /// <summary>
+    /// Notes that a table's row ID counter has moved, whether or not a row comes of it.
+    /// </summary>
+    /// <param name="tableName">The table whose counter has moved.</param>
+    private void MoveRowIdSinceSavepoint(string tableName)
+    {
+        if (m_savepoints.Count > 0)
+            m_savepoints[^1].MoveRowId(tableName);
     }
 
     #endregion

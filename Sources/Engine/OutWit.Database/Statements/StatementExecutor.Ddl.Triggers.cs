@@ -22,6 +22,13 @@ public sealed partial class StatementExecutor
 
         RefuseNonDmlBody(createTrigger);
 
+        // A view has no definition here, and its triggers name the columns of its query
+        if (m_context.Database.GetTable(createTrigger.TableName) is { } table)
+        {
+            foreach (var updatedColumn in createTrigger.UpdateColumns ?? [])
+                RequireColumn(table, updatedColumn);
+        }
+
         // Both of these are descriptions for INFORMATION_SCHEMA, not the trigger itself - the
         // trigger is the When/Statements trees stored below.
         var triggerMetadata = new DefinitionTrigger

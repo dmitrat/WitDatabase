@@ -157,5 +157,50 @@ public class WitSqlValueComparisonTests
         Assert.That(WitSqlValue.Null.GetHashCode(), Is.EqualTo(0));
     }
 
+    [Test]
+    public void EqualValuesOfSeveralTypesHaveOneHashTest()
+    {
+        WitSqlValue[][] equals =
+        [
+            [
+                WitSqlValue.FromInt(1), WitSqlValue.FromReal(1.0), WitSqlValue.FromDecimal(1m),
+                WitSqlValue.FromDecimal(1.00m), WitSqlValue.True
+            ],
+            [WitSqlValue.FromReal(0.0), WitSqlValue.FromReal(-0.0), WitSqlValue.FromInt(0), WitSqlValue.FromDecimal(0.00m)],
+            [WitSqlValue.FromDateOnly(new DateOnly(2027, 1, 2)), WitSqlValue.FromDateTime(new DateTime(2027, 1, 2))],
+            [WitSqlValue.FromBlob([1, 2, 3]), WitSqlValue.FromBlob([1, 2, 3])],
+            [WitSqlValue.FromRowVersion(7UL), WitSqlValue.FromRowVersion(7UL)]
+        ];
+
+        foreach (var family in equals)
+        {
+            foreach (var other in family.Skip(1))
+            {
+                Assert.That(other.Equals(family[0]), Is.True, $"{other.Type} and {family[0].Type}");
+                Assert.That(other.GetHashCode(), Is.EqualTo(family[0].GetHashCode()), $"{other.Type} and {family[0].Type}");
+            }
+        }
+    }
+
+    [Test]
+    public void RowVersionsAreEqualOnlyWhenTheyAreTest()
+    {
+        var first = WitSqlValue.FromRowVersion(1UL);
+        var second = WitSqlValue.FromRowVersion(2UL);
+
+        Assert.That(first.Equals(second), Is.False);
+        Assert.That(first.CompareTo(second), Is.LessThan(0));
+        Assert.That(first.GetHashCode(), Is.Not.EqualTo(second.GetHashCode()));
+    }
+
+    [Test]
+    public void AnIntegerAndADecimalAreComparedExactlyTest()
+    {
+        var odd = WitSqlValue.FromInt(9007199254740993);
+
+        Assert.That(odd.Equals(WitSqlValue.FromDecimal(9007199254740992m)), Is.False);
+        Assert.That(odd.Equals(WitSqlValue.FromDecimal(9007199254740993.0m)), Is.True);
+    }
+
     #endregion
 }

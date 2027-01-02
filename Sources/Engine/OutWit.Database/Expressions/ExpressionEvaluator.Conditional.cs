@@ -20,7 +20,9 @@ public sealed partial class ExpressionEvaluator
             foreach (var when in caseExpr.WhenClauses)
             {
                 var whenValue = Evaluate(when.When, row);
-                if (operand == whenValue)
+
+                // NULL is equal to nothing, to NULL neither
+                if (!operand.IsNull && !whenValue.IsNull && operand == whenValue)
                     return Evaluate(when.Then, row);
             }
         }
@@ -76,11 +78,14 @@ public sealed partial class ExpressionEvaluator
         var low = Evaluate(between.Low, row);
         var high = Evaluate(between.High, row);
 
+        // Out of the one bound that is known, the value is out of the range whatever the other may be
+        if (!value.IsNull && (!low.IsNull && value < low || !high.IsNull && value > high))
+            return WitSqlValue.FromBool(between.IsNot);
+
         if (value.IsNull || low.IsNull || high.IsNull)
             return WitSqlValue.Null;
 
-        var inRange = value >= low && value <= high;
-        return WitSqlValue.FromBool(between.IsNot ? !inRange : inRange);
+        return WitSqlValue.FromBool(!between.IsNot);
     }
 
     #endregion

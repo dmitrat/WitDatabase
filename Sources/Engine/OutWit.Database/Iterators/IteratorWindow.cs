@@ -2,6 +2,7 @@ using OutWit.Database.Constants;
 using OutWit.Database.Context;
 using OutWit.Database.Expressions;
 using OutWit.Database.Interfaces;
+using OutWit.Database.Model;
 using OutWit.Database.Parser.Expressions;
 using OutWit.Database.Parser.Schema.Clauses;
 using OutWit.Database.Parser.Schema.Specs;
@@ -30,6 +31,7 @@ public sealed partial class IteratorWindow : IteratorBase
     private readonly IReadOnlyList<ClauseSelectItem> m_selectList;
     private readonly ExpressionEvaluator m_evaluator;
     private readonly ContextExecution m_context;
+    private readonly IReadOnlyList<WitSqlExpressionFunctionCall> m_calls;
 
     private List<WindowedRow>? m_windowedRows;
     private IEnumerator<WindowedRow>? m_rowEnumerator;
@@ -55,6 +57,7 @@ public sealed partial class IteratorWindow : IteratorBase
         m_selectList = selectList;
         m_context = context;
         m_evaluator = new ExpressionEvaluator(context);
+        m_calls = selectList.SelectMany(item => WindowCallsOf(item.Expression)).ToList();
     }
 
     #endregion
@@ -69,7 +72,7 @@ public sealed partial class IteratorWindow : IteratorBase
         {
             var item = m_selectList[i];
             var name = item.Alias ?? GetColumnName(item.Expression, i);
-            var type = InferColumnType(item.Expression, m_source.Schema);
+            var type = ExpressionTypes.Of(item.Expression, m_source.Schema);
             schema.Add(new WitSqlColumnInfo { Name = name, Type = type });
         }
 
@@ -83,39 +86,6 @@ public sealed partial class IteratorWindow : IteratorBase
             WitSqlExpressionColumnRef col => col.ColumnName,
             WitSqlExpressionFunctionCall func => func.FunctionName,
             _ => $"column{index}"
-        };
-    }
-
-    private static WitSqlType InferColumnType(
-        WitSqlExpression? expression,
-        IReadOnlyList<WitSqlColumnInfo> sourceSchema)
-    {
-        if (expression is not WitSqlExpressionFunctionCall func)
-            return IteratorProject.InferColumnType(expression, sourceSchema);
-
-        var funcName = func.FunctionName.ToUpperInvariant();
-
-        // Ranking functions return integers
-        if (SqlFunctions.IsWindowRanking(funcName))
-        {
-            return funcName switch
-            {
-                "PERCENT_RANK" or "CUME_DIST" => WitSqlType.Real,
-                _ => WitSqlType.Integer
-            };
-        }
-
-        // Aggregate functions
-        return funcName switch
-        {
-            "COUNT" => WitSqlType.Integer,
-            "SUM" or "AVG" => WitSqlType.Real,
-
-            // One of the values of its first argument.
-            "LAG" or "LEAD" or "FIRST_VALUE" or "LAST_VALUE" or "NTH_VALUE" when func.Arguments is { Count: > 0 }
-                => IteratorProject.InferColumnType(func.Arguments[0], sourceSchema),
-
-            _ => IteratorProject.InferColumnType(func, sourceSchema)
         };
     }
 
@@ -143,19 +113,12 @@ public sealed partial class IteratorWindow : IteratorBase
             {
                 SourceRow = allRows[i].Row,
                 OriginalIndex = allRows[i].OriginalIndex,
-                WindowValues = new Dictionary<int, WitSqlValue>()
+                WindowValues = new WitSqlValue?[m_calls.Count]
             });
         }
 
-        // Process each window function in the select list
-        for (int selectIndex = 0; selectIndex < m_selectList.Count; selectIndex++)
-        {
-            var item = m_selectList[selectIndex];
-            if (item.Expression is WitSqlExpressionFunctionCall func && func.Over != null)
-            {
-                ProcessWindowFunction(selectIndex, func, allRows);
-            }
-        }
+        for (var call = 0; call < m_calls.Count; call++)
+            ProcessWindowFunction(call, m_calls[call], allRows);
     }
 
     private void ProcessWindowFunction(
@@ -175,8 +138,7 @@ public sealed partial class IteratorWindow : IteratorBase
             var sortedPartition = SortPartition(partition, windowSpec.OrderBy);
 
             // Evaluate window function for each row in the partition
-            EvaluateWindowFunction(
-                selectIndex, funcName, func, sortedPartition, EffectiveFrame(windowSpec));
+            EvaluateWindowFunction(selectIndex, funcName, func, sortedPartition, windowSpec);
         }
     }
 
@@ -203,11 +165,11 @@ public sealed partial class IteratorWindow : IteratorBase
         };
     }
 
-    private Dictionary<string, List<int>> GroupByPartition(
+    private Dictionary<RowKey, List<int>> GroupByPartition(
         List<(WitSqlRow Row, int OriginalIndex)> allRows,
         IReadOnlyList<WitSqlExpression>? partitionBy)
     {
-        var partitions = new Dictionary<string, List<int>>();
+        var partitions = new Dictionary<RowKey, List<int>>();
 
         for (int i = 0; i < allRows.Count; i++)
         {
@@ -225,19 +187,13 @@ public sealed partial class IteratorWindow : IteratorBase
         return partitions;
     }
 
-    private string ComputePartitionKey(WitSqlRow row, IReadOnlyList<WitSqlExpression>? partitionBy)
+    /// <summary>
+    /// The values a row is partitioned by, as values: in text NULL and the empty string are one, and
+    /// 1.5 and 1.50 are two.
+    /// </summary>
+    private RowKey ComputePartitionKey(WitSqlRow row, IReadOnlyList<WitSqlExpression>? partitionBy)
     {
-        if (partitionBy == null || partitionBy.Count == 0)
-            return string.Empty;
-
-        var parts = new string[partitionBy.Count];
-        for (int i = 0; i < partitionBy.Count; i++)
-        {
-            var value = m_evaluator.Evaluate(partitionBy[i], row);
-            parts[i] = value.AsString();
-        }
-
-        return string.Join("\0", parts);
+        return new RowKey(partitionBy?.Select(expression => m_evaluator.Evaluate(expression, row)).ToArray() ?? []);
     }
 
     private List<int> SortPartition(
@@ -259,21 +215,23 @@ public sealed partial class IteratorWindow : IteratorBase
         string funcName,
         WitSqlExpressionFunctionCall func,
         List<int> sortedIndices,
-        SpecFrame? frame)
+        SpecWindow windowSpec)
     {
-        var partitionSize = sortedIndices.Count;
+        var peers = ComputePeers(sortedIndices, windowSpec.OrderBy);
 
         if (SqlFunctions.IsWindowRanking(funcName))
         {
-            EvaluateRankingFunction(selectIndex, funcName, func, sortedIndices, partitionSize);
+            EvaluateRankingFunction(selectIndex, funcName, func, sortedIndices, peers);
         }
         else if (SqlFunctions.IsWindowValue(funcName))
         {
-            EvaluateValueFunction(selectIndex, funcName, func, sortedIndices, frame);
+            EvaluateValueFunction(
+                selectIndex, funcName, func, sortedIndices, ComputeFrames(sortedIndices, windowSpec, peers));
         }
         else if (SqlFunctions.IsAggregate(funcName))
         {
-            EvaluateAggregateWindowFunction(selectIndex, funcName, func, sortedIndices, frame);
+            EvaluateAggregateWindowFunction(
+                selectIndex, funcName, func, sortedIndices, ComputeFrames(sortedIndices, windowSpec, peers));
         }
     }
 

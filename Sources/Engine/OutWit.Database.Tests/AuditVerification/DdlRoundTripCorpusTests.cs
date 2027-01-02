@@ -299,7 +299,7 @@ public sealed class DdlRoundTripCorpusTests : WitSqlEngineTestsBase
         string insert;
         try
         {
-            Execute("INSERT INTO T (S) VALUES ('a')");
+            Execute("INSERT INTO T (Id, S) VALUES (1, 'a')");
             insert = "accepted";
         }
         catch (Exception e)

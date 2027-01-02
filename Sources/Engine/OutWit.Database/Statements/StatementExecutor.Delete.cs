@@ -24,6 +24,20 @@ public sealed partial class StatementExecutor
         var table = m_context.Database.GetTable(delete.TableName)
             ?? throw new InvalidOperationException($"Table '{delete.TableName}' not found");
 
+        var leavingBefore = m_leavingRows;
+
+        try
+        {
+            return ExecuteDelete(delete, table);
+        }
+        finally
+        {
+            m_leavingRows = leavingBefore;
+        }
+    }
+
+    private WitSqlResult ExecuteDelete(WitSqlStatementDelete delete, DefinitionTable table)
+    {
         // Try fast path for simple PK-based DELETE (no USING clause, no triggers, simple WHERE)
         if (TryExecuteDeleteFastPath(delete, table, out var fastResult))
         {
@@ -97,7 +111,9 @@ public sealed partial class StatementExecutor
         }
 
         // Get row directly by ID
-        long rowId = pkValue.AsInt64();
+        if (!TryReadRowId(pkValue, out var rowId))
+            return false;
+
         var existingRow = m_context.Database.GetRowById(delete.TableName, rowId);
 
         if (existingRow == null)
@@ -118,13 +134,13 @@ public sealed partial class StatementExecutor
             columnNames.Skip(dataStartIndex).ToArray());
 
         // Handle cascading actions for foreign keys referencing this table
-        HandleCascadingActions(delete.TableName, oldRow, isDelete: true);
+        HandleReferentialDelete(delete.TableName, rowId, oldRow);
 
         // Handle RETURNING clause
         List<WitSqlRow>? returningRows = null;
         if (delete.ReturningClause != null)
         {
-            var returningRow = BuildReturningRow(oldRow, delete.ReturningClause, table);
+            var returningRow = BuildReturningRow(oldRow, delete.ReturningClause, table, delete.TableAlias);
             returningRows = [returningRow];
         }
 
@@ -188,24 +204,8 @@ public sealed partial class StatementExecutor
 
         // Evaluate all PK values
         var evaluator = new ExpressionEvaluator(m_context);
-        var dummyRow = new WitSqlRow([], []);
-
-        var pkValues = new List<long>();
-        foreach (var valueExpr in pkInCondition.Value.ValueExpressions)
-        {
-            try
-            {
-                var pkValue = evaluator.Evaluate(valueExpr, dummyRow);
-                if (!pkValue.IsNull)
-                {
-                    pkValues.Add(pkValue.AsInt64());
-                }
-            }
-            catch
-            {
-                return false; // Expression evaluation failed
-            }
-        }
+        if (!TryReadRowIds(pkInCondition.Value.ValueExpressions, evaluator, out var pkValues))
+            return false;
 
         if (pkValues.Count == 0)
         {
@@ -215,6 +215,8 @@ public sealed partial class StatementExecutor
 
         int rowsAffected = 0;
         List<WitSqlRow>? returningRows = delete.ReturningClause != null ? [] : null;
+
+        NoteLeavingRows(table, pkValues);
 
         foreach (var rowId in pkValues)
         {
@@ -232,12 +234,12 @@ public sealed partial class StatementExecutor
                 columnNames.Skip(dataStartIndex).ToArray());
 
             // Handle cascading actions for foreign keys referencing this table
-            HandleCascadingActions(delete.TableName, oldRow, isDelete: true);
+            HandleReferentialDelete(delete.TableName, rowId, oldRow);
 
             // Handle RETURNING clause
             if (returningRows != null)
             {
-                var returningRow = BuildReturningRow(oldRow, delete.ReturningClause!, table);
+                var returningRow = BuildReturningRow(oldRow, delete.ReturningClause!, table, delete.TableAlias);
                 returningRows.Add(returningRow);
             }
 
@@ -307,8 +309,20 @@ public sealed partial class StatementExecutor
             returningRows = [];
         }
 
+        NoteLeavingRows(table, uniqueRowsToDelete.Select(x => x.RowId));
+        var mayBeTakenAlong = FindReferencingForeignKeys(table.Name).Count > 0;
+
         foreach (var (rowId, oldRow) in uniqueRowsToDelete)
         {
+            // The cascade of a row before this one may have taken it, and told its triggers so. It was
+            // among those asked for, so it still counts.
+            if (mayBeTakenAlong && !m_context.Database.GetRowById(delete.TableName, rowId).HasValue)
+            {
+                returningRows?.Add(BuildReturningRow(oldRow, delete.ReturningClause!, table, delete.TableAlias));
+                rowsAffected++;
+                continue;
+            }
+
             // Fire BEFORE DELETE triggers
             WitSqlRow? newRow = null;
             if (!FireTriggers(delete.TableName, TriggerEvent.Delete, TriggerTime.Before, oldRow, ref newRow, null))
@@ -323,12 +337,12 @@ public sealed partial class StatementExecutor
             }
 
             // Handle cascading actions for foreign keys referencing this table
-            HandleCascadingActions(delete.TableName, oldRow, isDelete: true);
+            HandleReferentialDelete(delete.TableName, rowId, oldRow);
 
             // Collect RETURNING row before deletion
             if (returningRows != null)
             {
-                var returningRow = BuildReturningRow(oldRow, delete.ReturningClause!, table);
+                var returningRow = BuildReturningRow(oldRow, delete.ReturningClause!, table, delete.TableAlias);
                 returningRows.Add(returningRow);
             }
 

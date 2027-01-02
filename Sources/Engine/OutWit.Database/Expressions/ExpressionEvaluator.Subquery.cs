@@ -1,3 +1,4 @@
+using OutWit.Database.Context;
 using OutWit.Database.Parser.Expressions;
 using OutWit.Database.Parser.Schema.Types;
 using OutWit.Database.Query;
@@ -19,8 +20,8 @@ public sealed partial class ExpressionEvaluator
     private WitSqlValue EvaluateSubquery(WitSqlExpressionSubquery subquery, WitSqlRow row)
     {
         // Set outer row for correlated subqueries
-        var savedOuterRow = m_context.OuterRow;
-        m_context.OuterRow = row;
+        var savedOuter = m_context.Outer;
+        m_context.Outer = new ContextOuterRow(row, savedOuter);
 
         try
         {
@@ -59,7 +60,7 @@ public sealed partial class ExpressionEvaluator
         }
         finally
         {
-            m_context.OuterRow = savedOuterRow;
+            m_context.Outer = savedOuter;
         }
     }
 
@@ -73,8 +74,8 @@ public sealed partial class ExpressionEvaluator
     private WitSqlValue EvaluateExists(WitSqlExpressionExists exists, WitSqlRow row)
     {
         // Set outer row for correlated subqueries
-        var savedOuterRow = m_context.OuterRow;
-        m_context.OuterRow = row;
+        var savedOuter = m_context.Outer;
+        m_context.Outer = new ContextOuterRow(row, savedOuter);
 
         try
         {
@@ -95,7 +96,7 @@ public sealed partial class ExpressionEvaluator
         }
         finally
         {
-            m_context.OuterRow = savedOuterRow;
+            m_context.Outer = savedOuter;
         }
     }
 
@@ -110,12 +111,9 @@ public sealed partial class ExpressionEvaluator
     {
         var value = Evaluate(inExpr.Expression, row);
 
-        if (value.IsNull)
-            return WitSqlValue.Null;
-
         // Set outer row for correlated subqueries
-        var savedOuterRow = m_context.OuterRow;
-        m_context.OuterRow = row;
+        var savedOuter = m_context.Outer;
+        m_context.Outer = new ContextOuterRow(row, savedOuter);
 
         try
         {
@@ -137,6 +135,10 @@ public sealed partial class ExpressionEvaluator
                         throw new InvalidOperationException(
                             $"Subquery in IN must return exactly one column, got {subqueryRow.ColumnCount}");
                     }
+
+                    // Unknown is in no list that holds nothing, and may be in any other
+                    if (value.IsNull)
+                        return WitSqlValue.Null;
 
                     var subqueryValue = subqueryRow[0];
 
@@ -170,7 +172,7 @@ public sealed partial class ExpressionEvaluator
         }
         finally
         {
-            m_context.OuterRow = savedOuterRow;
+            m_context.Outer = savedOuter;
         }
     }
 
@@ -183,14 +185,12 @@ public sealed partial class ExpressionEvaluator
     /// </summary>
     private WitSqlValue EvaluateQuantified(WitSqlExpressionQuantified quantified, WitSqlRow row)
     {
+        // A NULL is compared too: over a subquery without rows the answer does not depend on it
         var leftValue = Evaluate(quantified.Expression, row);
 
-        if (leftValue.IsNull)
-            return WitSqlValue.Null;
-
         // Set outer row for correlated subqueries
-        var savedOuterRow = m_context.OuterRow;
-        m_context.OuterRow = row;
+        var savedOuter = m_context.Outer;
+        m_context.Outer = new ContextOuterRow(row, savedOuter);
 
         try
         {
@@ -214,7 +214,7 @@ public sealed partial class ExpressionEvaluator
         }
         finally
         {
-            m_context.OuterRow = savedOuterRow;
+            m_context.Outer = savedOuter;
         }
     }
 

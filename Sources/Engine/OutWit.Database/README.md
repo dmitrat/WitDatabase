@@ -158,6 +158,7 @@ OutWit.Database/
 |   +-- QueryPlanner.Clauses.cs  # WHERE, ORDER BY, etc.
 |   +-- QueryPlanner.Cte.cs      # CTE handling
 |   +-- QueryPlanCache.cs        # Query plan caching
+|   +-- QueryPlanCacheKey.cs     # When two statements share a plan
 +-- Optimizers/                  # Query optimization
 |   +-- OptimizerQuery.cs        # Index selection
 |   +-- OptimizerJoinOrder.cs    # Join ordering
@@ -354,9 +355,9 @@ Supported isolation levels:
 
 | Category | Functions |
 |----------|-----------|
-| Aggregate | `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `GROUP_CONCAT` |
+| Aggregate | `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `GROUP_CONCAT`, `STRING_AGG` |
 | String | `LENGTH`, `UPPER`, `LOWER`, `SUBSTR`, `TRIM`, `REPLACE`, `CONCAT`, `LEFT`, `RIGHT`, etc. |
-| Numeric | `ABS`, `ROUND`, `FLOOR`, `CEIL`, `POWER`, `SQRT`, `MOD`, `SIN`, `COS`, `LOG`, etc. |
+| Numeric | `ABS`, `ROUND`, `FLOOR`, `CEIL`, `POWER`, `SQRT`, `MOD`, `LEAST`, `GREATEST`, `SIN`, `COS`, `LOG`, etc. |
 | Date/Time | `NOW`, `YEAR`, `MONTH`, `DAY`, `DATEADD`, `DATEDIFF`, `STRFTIME`, etc. |
 | Conversion | `CAST`, `CONVERT`, `TOSTRING`, `TOINT`, `HEX`, `BASE64`, etc. |
 | Null | `COALESCE`, `NULLIF`, `IFNULL`, `NVL` |
@@ -433,8 +434,8 @@ engine.Execute("SELECT * FROM Users WHERE Id = @id", new { id = 1 });
 engine.Execute("SELECT * FROM Users WHERE Id = @id", new { id = 2 });
 
 // Access cache statistics
-Console.WriteLine($"Cache hits: {engine.PlanCache.Hits}");
-Console.WriteLine($"Cache misses: {engine.PlanCache.Misses}");
+Console.WriteLine($"Cache hits: {engine.PlanCache.HitCount}");
+Console.WriteLine($"Cache misses: {engine.PlanCache.MissCount}");
 ```
 
 ### Join Order Optimization

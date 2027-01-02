@@ -4,6 +4,7 @@ using OutWit.Common.MemoryPack;
 using OutWit.Common.NUnit;
 using OutWit.Common.Utils;
 using OutWit.Database.Definitions;
+using OutWit.Database.Types;
 
 namespace OutWit.Database.Tests.Definitions
 {
@@ -131,6 +132,54 @@ namespace OutWit.Database.Tests.Definitions
         {
             var definition = CreateFullDefinition();
             Assert.That(definition, Was.EqualTo(definition.Clone()));
+        }
+
+        [Test]
+        public void IsNotEqualWhenKeyFormatDifferentTest()
+        {
+            var definition = CreateFullDefinition();
+            Assert.That(definition, Was.Not.EqualTo(definition.With(idx => idx.KeyFormat, 0)));
+        }
+
+        [Test]
+        public void TheKeyFormatIsKeptByACloneAndByTheFileTest()
+        {
+            var old = CreateFullDefinition().With(idx => idx.KeyFormat, 0);
+
+            Assert.That(CreateFullDefinition().KeyFormat, Is.EqualTo(DefinitionIndex.CURRENT_KEY_FORMAT));
+            Assert.That(old.Clone().KeyFormat, Is.Zero);
+            Assert.That(old.MemoryPackClone()!.KeyFormat, Is.Zero);
+        }
+
+        [TestCase(new[] { "A" }, null, true)]
+        [TestCase(new[] { "A", "Filled" }, null, true)]
+        [TestCase(new[] { "A", "B" }, null, false)]
+        [TestCase(new[] { "A", "Filled", "B" }, null, false)]
+        [TestCase(new[] { "A", "Key" }, null, false)]
+        [TestCase(new[] { "A" }, "B > 1", false)]
+        public void HoldsEveryRowWithFirstColumnTest(string[] columns, string? filter, bool expected)
+        {
+            var table = new DefinitionTable
+            {
+                Name = "T",
+                Columns =
+                [
+                    new DefinitionColumn { Name = "Key", Type = WitDataType.Int32, IsPrimaryKey = true, Ordinal = 0 },
+                    new DefinitionColumn { Name = "A", Type = WitDataType.Int32, Ordinal = 1 },
+                    new DefinitionColumn { Name = "B", Type = WitDataType.Int32, Ordinal = 2 },
+                    new DefinitionColumn { Name = "Filled", Type = WitDataType.Int32, Nullable = false, Ordinal = 3 }
+                ]
+            };
+
+            var index = new DefinitionIndex
+            {
+                Name = "IX",
+                TableName = "T",
+                Columns = columns,
+                WhereExpression = filter
+            };
+
+            Assert.That(index.HoldsEveryRowWithFirstColumn(table), Is.EqualTo(expected));
         }
 
         [Test]

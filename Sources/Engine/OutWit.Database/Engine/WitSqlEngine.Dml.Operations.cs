@@ -99,7 +99,7 @@ public sealed partial class WitSqlEngine
         // If no row ID found, generate one (use transaction if active)
         if (!hasRowId)
         {
-            rowId = m_schema.GetNextRowId(tableName, m_currentTransaction);
+            rowId = GetNextAutoIncrement(tableName);
         }
 
         var key = SchemaCatalog.CreateRowKey(tableName, rowId);
@@ -129,24 +129,25 @@ public sealed partial class WitSqlEngine
         // the store - invisible to COUNT(*), which reads the catalog's counter, but returned by any
         // SELECT after a reopen. A failure part-way through also left entries in the indexes that
         // did accept the row.
+        var indexPosition = m_indexChanges.Count;
         try
         {
             UpdateIndexesOnInsert(tableName, table, rowId, row);
         }
         catch
         {
-            // Remove is keyed by (indexKey, rowId); entries this insert never added are simply not
-            // there, and the conflicting row's entry has a different rowId, so it is untouched.
-            TryRemoveIndexEntries(tableName, table, rowId, row);
             DeleteFromStore(key);
+            UndoIndexChanges(indexPosition);
             throw;
         }
+
+        SettleIndexChanges();
 
         // Update row count
         m_schema.IncrementRowCount(tableName, 1, m_currentTransaction);
         
-        // Track for savepoint rollback
-        TrackRowCountDelta(tableName, +1);
+        // For a return to a savepoint
+        CountRowsSinceSavepoint(tableName, +1);
     }
 
     #endregion
@@ -187,6 +188,9 @@ public sealed partial class WitSqlEngine
         if (oldValue != null)
         {
             oldRow = table.DeserializeRow(oldValue);
+
+            if (TryMoveRow(tableName, table, rowId, oldRow.Value, newRow))
+                return;
         }
 
         // Update the row data
@@ -195,24 +199,117 @@ public sealed partial class WitSqlEngine
 
         // Update indexes (remove old keys, add new keys)
         // Pass modified columns for optimization
+        var indexPosition = m_indexChanges.Count;
         try
         {
             UpdateIndexesOnUpdate(tableName, table, rowId, oldRow, newRow, modifiedColumns);
         }
         catch
         {
-            // A rejected UPDATE must not leave the new values behind. Restoring the stored bytes is
-            // exact; the index side can only be partially reverted here, and full index rollback
-            // needs the per-transaction inverse-op log (see the audit's transactional-index item).
+            // A rejected UPDATE must not leave the new values behind, neither in the row nor in the
+            // indexes that had accepted them before one refused.
             if (oldValue != null)
                 PutToStore(key, oldValue);
             else
                 DeleteFromStore(key);
 
+            UndoIndexChanges(indexPosition);
             throw;
         }
 
+        SettleIndexChanges();
+
         // Note: UPDATE does not change row count
+    }
+
+    /// <summary>
+    /// Writes a row under another number, when an update has given its key another value.
+    /// </summary>
+    /// <remarks>
+    /// The value of an AUTOINCREMENT key IS the number a row is stored under, and a condition on the key
+    /// goes straight to that place. In 15.1.0 and before the column was written and the row stayed where
+    /// it was: <c>WHERE Id = 100</c> found nothing and <c>WHERE Id = 1</c> gave the row whose
+    /// <c>Id</c> is 100. A row such a version has left behind moves to its place with the next update.
+    /// </remarks>
+    /// <param name="tableName">The table name, as it is stored.</param>
+    /// <param name="table">The table.</param>
+    /// <param name="rowId">The number the row is stored under.</param>
+    /// <param name="oldRow">The row as it is stored.</param>
+    /// <param name="newRow">The row as it is to be.</param>
+    /// <returns>True when the row was written here; false when it keeps its place.</returns>
+    /// <exception cref="InvalidOperationException">Thrown when the key becomes NULL or is taken.</exception>
+    private bool TryMoveRow(string tableName, DefinitionTable table, long rowId, WitSqlRow oldRow, WitSqlRow newRow)
+    {
+        var keyColumn = table.Columns.FirstOrDefault(column => column.IsAutoIncrement);
+
+        if (keyColumn == null || !newRow.TryGetValue(keyColumn.Name, out var newKey))
+            return false;
+
+        var keyIsSet = !oldRow.TryGetValue(keyColumn.Name, out var oldKey) || !oldKey.Equals(newKey);
+
+        if (newKey.IsNull)
+        {
+            if (!keyIsSet || oldKey.IsNull)
+                return false;
+
+            throw new InvalidOperationException(
+                $"NOT NULL constraint failed: {tableName}.{keyColumn.Name} is the number of its row");
+        }
+
+        var newRowId = newKey.AsInt64();
+        if (newRowId == rowId)
+            return false;
+
+        var target = SchemaCatalog.CreateRowKey(tableName, newRowId);
+
+        if (GetFromStore(target) != null)
+        {
+            if (!keyIsSet)
+                return false;
+
+            throw new InvalidOperationException(
+                $"UNIQUE constraint failed: {tableName}.{keyColumn.Name} (duplicate value: {newRowId})");
+        }
+
+        MoveRow(tableName, table, rowId, oldRow, newRowId, newRow);
+        return true;
+    }
+
+    private void MoveRow(
+        string tableName,
+        DefinitionTable table,
+        long rowId,
+        WitSqlRow oldRow,
+        long newRowId,
+        WitSqlRow newRow)
+    {
+        var source = SchemaCatalog.CreateRowKey(tableName, rowId);
+        var target = SchemaCatalog.CreateRowKey(tableName, newRowId);
+        var oldValue = GetFromStore(source)!;
+
+        DeleteFromStore(source);
+        PutToStore(target, table.SerializeRow(newRow));
+
+        // Every entry names the row by its number, so all of them change and not only those over a
+        // changed column.
+        var indexPosition = m_indexChanges.Count;
+        try
+        {
+            UpdateIndexesOnDelete(tableName, table, rowId, oldRow);
+            UpdateIndexesOnInsert(tableName, table, newRowId, newRow);
+        }
+        catch
+        {
+            DeleteFromStore(target);
+            PutToStore(source, oldValue);
+            UndoIndexChanges(indexPosition);
+            throw;
+        }
+
+        SettleIndexChanges();
+
+        // The next generated key must not land on it.
+        m_schema.EnsureRowIdAtLeast(tableName, newRowId, m_currentTransaction);
     }
 
     #endregion
@@ -236,11 +333,12 @@ public sealed partial class WitSqlEngine
         
         if (table != null)
         {
+            // No such row: nothing to delete, and nothing to take from the count.
             var oldValue = GetFromStore(key);
-            if (oldValue != null)
-            {
-                oldRow = table.DeserializeRow(oldValue);
-            }
+            if (oldValue == null)
+                return;
+
+            oldRow = table.DeserializeRow(oldValue);
         }
 
         // Delete the row
@@ -250,13 +348,14 @@ public sealed partial class WitSqlEngine
         if (table != null && oldRow != null)
         {
             UpdateIndexesOnDelete(tableName, table, rowId, oldRow.Value);
+            SettleIndexChanges();
         }
         
         // Update row count
         m_schema.DecrementRowCount(tableName, 1, m_currentTransaction);
         
-        // Track for savepoint rollback
-        TrackRowCountDelta(tableName, -1);
+        // For a return to a savepoint
+        CountRowsSinceSavepoint(tableName, -1);
     }
 
     #endregion
@@ -290,18 +389,20 @@ public sealed partial class WitSqlEngine
         {
             var secondaryIndex = m_database.GetIndex(indexDef.Name);
             secondaryIndex?.Clear();
+            NoteIndexReplaced(indexDef.Name);
         }
 
         // Reset auto-increment counter to 0
         m_schema.ResetRowId(tableName, 0, m_currentTransaction);
+        MoveRowIdSinceSavepoint(tableName);
         
         // Reset row count to 0
         m_schema.ResetRowCount(tableName, 0, m_currentTransaction);
         
-        // Track for savepoint rollback (negative delta = all rows deleted)
+        // For a return to a savepoint
         if (currentCount > 0)
         {
-            TrackRowCountDelta(tableName, -currentCount);
+            CountRowsSinceSavepoint(tableName, -currentCount);
         }
     }
 

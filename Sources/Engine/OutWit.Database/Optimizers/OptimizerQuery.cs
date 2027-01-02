@@ -70,13 +70,18 @@ public sealed class OptimizerQuery
     /// range predicate falls back to <see cref="RANGE_SELECTIVITY"/> - which is what the optimizer did
     /// before it could ask, and is wrong by up to 200x in either direction.
     /// </param>
+    /// <param name="table">
+    /// The table, which says whether an index over several columns holds every row of a range. Omitted,
+    /// such an index is taken to hold them, and the engine reads the table if it does not.
+    /// </param>
     /// <returns>The best index strategy, or null if table scan is preferred.</returns>
     public IndexStrategy? FindBestIndex(
         string tableName,
         WitSqlExpression? whereClause,
         IEnumerable<DefinitionIndex> availableIndexes,
         long estimatedRowCount,
-        IIndexRangeStatistics? statistics = null)
+        IIndexRangeStatistics? statistics = null,
+        DefinitionTable? table = null)
     {
         if (whereClause == null || estimatedRowCount <= 0)
             return null;
@@ -96,7 +101,7 @@ public sealed class OptimizerQuery
             if (index.IsPrimaryKey)
                 continue;
 
-            var strategy = EvaluateIndex(index, predicates, estimatedRowCount, statistics);
+            var strategy = EvaluateIndex(index, predicates, estimatedRowCount, statistics, table);
             if (strategy != null && strategy.EstimatedCost < bestCost)
             {
                 bestStrategy = strategy;
@@ -114,7 +119,8 @@ public sealed class OptimizerQuery
         DefinitionIndex index,
         IReadOnlyList<PredicateInfo> predicates,
         long estimatedRowCount,
-        IIndexRangeStatistics? statistics)
+        IIndexRangeStatistics? statistics,
+        DefinitionTable? table)
     {
         // Find predicates that match the index's first column
         // (For composite indexes, we need to match from the leftmost column)
@@ -152,6 +158,14 @@ public sealed class OptimizerQuery
             {
                 isPartialCompositeMatch = true;
             }
+        }
+
+        // A range is read from the first column alone, and a row with a NULL in another column of the
+        // index is not in it. Another index may serve, so the choice is made here and not at the scan.
+        if (matchingPredicate.Operator != BinaryOperatorType.Equal &&
+            table != null && !index.HoldsEveryRowWithFirstColumn(table))
+        {
+            return null;
         }
 
         // Determine access type based on predicate operator

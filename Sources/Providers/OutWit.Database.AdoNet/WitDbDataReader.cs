@@ -169,7 +169,8 @@ public sealed class WitDbDataReader : DbDataReader
     {
         return sqlType switch
         {
-            WitSqlType.Null => typeof(DBNull),
+            // Nothing but NULL is ever in it, and a DataTable has no column of DBNull
+            WitSqlType.Null => typeof(object),
             WitSqlType.Integer => typeof(long),
             WitSqlType.Real => typeof(double),
             WitSqlType.Text => typeof(string),

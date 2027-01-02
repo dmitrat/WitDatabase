@@ -31,7 +31,7 @@ namespace OutWit.Database.Core.Transactions
         private readonly HashSet<byte[]> m_writeSet;
         private readonly HashSet<byte[]> m_lockedKeys;
         private readonly ByteArrayComparer m_comparer;
-        private readonly List<Savepoint> m_savepoints;
+        private readonly SavepointStack m_savepoints;
         private bool m_isReadOnly;
 
         #endregion
@@ -63,7 +63,7 @@ namespace OutWit.Database.Core.Transactions
             m_readSet = new HashSet<byte[]>(m_comparer);
             m_writeSet = new HashSet<byte[]>(m_comparer);
             m_lockedKeys = new HashSet<byte[]>(m_comparer);
-            m_savepoints = new List<Savepoint>();
+            m_savepoints = new SavepointStack(m_changes, m_deletedKeys);
             m_isReadOnly = false;
 
             m_timestampManager.RegisterTransaction(transactionId, snapshotTimestamp);
@@ -94,7 +94,7 @@ namespace OutWit.Database.Core.Transactions
             m_readSet = new HashSet<byte[]>(m_comparer);
             m_writeSet = new HashSet<byte[]>(m_comparer);
             m_lockedKeys = new HashSet<byte[]>(m_comparer);
-            m_savepoints = new List<Savepoint>();
+            m_savepoints = new SavepointStack(m_changes, m_deletedKeys);
             m_isReadOnly = false;
 
             m_timestampManager.RegisterTransaction(transactionId, snapshotTimestamp);
@@ -417,6 +417,7 @@ namespace OutWit.Database.Core.Transactions
                 oldValue = existing.OldValue;
             }
 
+            m_savepoints.BeforeChange(keyArray);
             m_deletedKeys.Remove(keyArray);
             m_changes[keyArray] = (valueArray, oldValue);
             m_writeSet.Add(keyArray);
@@ -454,6 +455,7 @@ namespace OutWit.Database.Core.Transactions
 
             bool exists = oldValue != null || m_changes.ContainsKey(keyArray);
 
+            m_savepoints.BeforeChange(keyArray);
             m_changes[keyArray] = (null, oldValue);
             m_deletedKeys.Add(keyArray);
             m_writeSet.Add(keyArray);
@@ -570,13 +572,8 @@ namespace OutWit.Database.Core.Transactions
         public void CreateSavepoint(string name)
         {
             ThrowIfNotActive();
-            ValidateSavepointName(name);
 
-            if (m_savepoints.Any(sp => sp.Name == name))
-                throw new ArgumentException($"Savepoint '{name}' already exists.", nameof(name));
-
-            var savepoint = new Savepoint(name, m_changes, m_deletedKeys);
-            m_savepoints.Add(savepoint);
+            m_savepoints.Create(name);
         }
 
         /// <inheritdoc/>
@@ -591,23 +588,12 @@ namespace OutWit.Database.Core.Transactions
         public void RollbackToSavepoint(string name)
         {
             ThrowIfNotActive();
-            ValidateSavepointName(name);
 
-            var index = m_savepoints.FindIndex(sp => sp.Name == name);
-            if (index < 0)
-                throw new ArgumentException($"Savepoint '{name}' does not exist.", nameof(name));
-
-            var savepoint = m_savepoints[index];
-            savepoint.Restore(m_changes, m_deletedKeys);
-
-            // Remove savepoints created after this one
-            m_savepoints.RemoveRange(index + 1, m_savepoints.Count - index - 1);
-
-            // Rebuild write set from remaining changes
-            m_writeSet.Clear();
-            foreach (var key in m_changes.Keys)
+            // What the transaction no longer changes cannot be in conflict with another one
+            foreach (var key in m_savepoints.RollbackTo(name).Keys)
             {
-                m_writeSet.Add(key);
+                if (!m_changes.ContainsKey(key))
+                    m_writeSet.Remove(key);
             }
         }
 
@@ -623,13 +609,8 @@ namespace OutWit.Database.Core.Transactions
         public void ReleaseSavepoint(string name)
         {
             ThrowIfNotActive();
-            ValidateSavepointName(name);
 
-            var index = m_savepoints.FindIndex(sp => sp.Name == name);
-            if (index < 0)
-                throw new ArgumentException($"Savepoint '{name}' does not exist.", nameof(name));
-
-            m_savepoints.RemoveRange(index, m_savepoints.Count - index);
+            m_savepoints.Release(name);
         }
 
         /// <inheritdoc/>
@@ -643,16 +624,7 @@ namespace OutWit.Database.Core.Transactions
         /// <inheritdoc/>
         public bool HasSavepoint(string name)
         {
-            if (string.IsNullOrEmpty(name))
-                return false;
-
-            return m_savepoints.Any(sp => sp.Name == name);
-        }
-
-        private static void ValidateSavepointName(string name)
-        {
-            if (string.IsNullOrEmpty(name))
-                throw new ArgumentNullException(nameof(name), "Savepoint name cannot be null or empty.");
+            return m_savepoints.Contains(name);
         }
 
         #endregion
@@ -1095,7 +1067,7 @@ namespace OutWit.Database.Core.Transactions
         public IReadOnlySet<byte[]> WriteSet => m_writeSet;
 
         /// <inheritdoc/>
-        public IReadOnlyList<string> Savepoints => m_savepoints.Select(sp => sp.Name).ToList().AsReadOnly();
+        public IReadOnlyList<string> Savepoints => m_savepoints.Names;
 
         #endregion
     }

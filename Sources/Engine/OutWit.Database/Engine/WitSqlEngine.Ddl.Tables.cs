@@ -179,10 +179,9 @@ public sealed partial class WitSqlEngine
         }
 
         m_schema.RenameTable(oldName, newName);
-        
-        // Invalidate cache for both old and new names
-        InvalidatePlanCacheForTable(oldName);
-        InvalidatePlanCacheForTable(newName);
+
+        // All of them: a plan over a view or with a subquery may read the table and not say so
+        InvalidatePlanCache();
     }
 
     #endregion
@@ -367,6 +366,9 @@ public sealed partial class WitSqlEngine
         var colOrdinal = table.GetOrdinal(columnName);
         if (colOrdinal < 0) return;
 
+        // Asked first: the indexes below are gone by the time the catalogue is changed
+        m_schema.CheckColumnCanBeDropped(tableName, columnName);
+
         // An index cannot outlive a column it is built on. The catalogue already drops the foreign
         // keys and named constraints on the column; the indexes used to stay, naming a column that no
         // longer existed, and survive a reopen. They go through DropIndex rather than being removed
@@ -374,8 +376,11 @@ public sealed partial class WitSqlEngine
         // that keeps its entries is adopted by the next index created under the same name.
         foreach (var index in m_schema.GetTableIndexes(tableName).ToList())
         {
-            if (index.Columns.Any(c => c.Equals(columnName, StringComparison.OrdinalIgnoreCase)))
+            if (index.ReferencedColumns().Contains(columnName)
+                || index.IncludeColumns?.Contains(columnName, StringComparer.OrdinalIgnoreCase) == true)
+            {
                 DropIndex(index.Name);
+            }
         }
 
         // Read and transform with the CURRENT definition, then re-serialize with the POST-drop one.
@@ -398,6 +403,7 @@ public sealed partial class WitSqlEngine
 
         var updatedTable = m_schema.GetTable(tableName)!;
         WriteMigratedRows(tableName, updatedTable, migratedRows);
+        InvalidatePlanCache();
     }
 
     #endregion
@@ -411,9 +417,13 @@ public sealed partial class WitSqlEngine
     /// <param name="oldColumnName">Current column name.</param>
     /// <param name="newColumnName">New column name.</param>
     /// <remarks>Column data is stored by ordinal, not by name - no data migration needed.</remarks>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when there is no such table or column, or another column has the new name.
+    /// </exception>
     public void RenameColumn(string tableName, string oldColumnName, string newColumnName)
     {
         m_schema.RenameColumn(tableName, oldColumnName, newColumnName);
+        InvalidatePlanCache();
     }
 
     #endregion
@@ -479,6 +489,8 @@ public sealed partial class WitSqlEngine
             rowsToUpdate.Add((rowId, newValues));
         }
 
+        RefuseEqualKeysInNewType(oldTable, columnIndex, newType, rowsToUpdate);
+
         // Now update schema
         m_schema.AlterColumnType(tableName, columnName, newType);
 
@@ -490,6 +502,10 @@ public sealed partial class WitSqlEngine
             var newData = newTable.SerializeValuesArray(values);
             PutToStore(newKey, newData);
         }
+
+        // The keys are made of the values and of the column's type, and both have changed.
+        RebuildIndexesOver(tableName, oldTable.Columns[columnIndex].Name);
+        InvalidatePlanCacheForTable(tableName);
     }
 
     #endregion
@@ -572,8 +588,18 @@ public sealed partial class WitSqlEngine
     /// <param name="tableName">The table name.</param>
     /// <param name="columnName">The column name.</param>
     /// <param name="notNull">True to set NOT NULL, false to drop it.</param>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when NOT NULL is set on a column that holds a NULL, or dropped on a column of the primary key.
+    /// </exception>
     public void SetColumnNotNull(string tableName, string columnName, bool notNull)
     {
+        if (!notNull && IsKeyColumn(tableName, columnName))
+        {
+            throw new InvalidOperationException(
+                $"Cannot drop NOT NULL on column '{columnName}' of table '{tableName}': it is part of the "
+                + "primary key, which holds no NULL");
+        }
+
         if (notNull)
         {
             // Validate no existing NULL values
@@ -609,6 +635,12 @@ public sealed partial class WitSqlEngine
         }
 
         m_schema.SetColumnNotNull(tableName, columnName, notNull);
+    }
+
+    private bool IsKeyColumn(string tableName, string columnName)
+    {
+        return m_schema.GetTable(tableName)?.Columns.Any(column =>
+            column.IsPrimaryKey && column.Name.Equals(columnName, StringComparison.OrdinalIgnoreCase)) == true;
     }
 
     #endregion
@@ -666,23 +698,6 @@ public sealed partial class WitSqlEngine
             var existingIndexDef = GetIndex(indexName);
             if (existingIndexDef != null)
                 return; // Index already exists in schema
-            
-            // Check if physical index already exists (e.g., restored from disk after engine restart)
-            var existingPhysicalIndex = m_database.GetIndex(indexName);
-            if (existingPhysicalIndex != null)
-            {
-                // Physical index exists but schema doesn't know about it
-                // Just add schema metadata without rebuilding
-                var index = new DefinitionIndex
-                {
-                    Name = indexName,
-                    TableName = tableName,
-                    Columns = constraint.Columns.ToList(),
-                    IsUnique = true
-                };
-                m_schema.CreateIndex(index);
-                return;
-            }
             
             // Create new index (both schema and physical)
             var newIndex = new DefinitionIndex
@@ -899,30 +914,62 @@ public sealed partial class WitSqlEngine
                 "Dropping PRIMARY KEY constraint is not supported. This would require rebuilding the table.");
         }
 
-        // For a UNIQUE constraint, drop the index that enforces it - found by its COLUMNS rather than
-        // by a name guessed from the constraint's.
-        //
-        // It used to look for "UQ_<table>_<constraint>", which is not what anything creates: a
-        // constraint written as CONSTRAINT UQ_Email UNIQUE (Email) would have been looked for under
-        // UQ_T_UQ_Email. Nothing created an index for a UNIQUE constraint at all until 2026-08-09, so
-        // the mismatch cost nothing and could not be seen; the moment one existed, dropping the
-        // constraint left the index behind and the duplicate it was meant to allow was still refused.
         if (constraint.Type == ConstraintType.Unique && constraint.Columns is { Count: > 0 } columns)
         {
-            var enforcing = GetTableIndexes(tableName)
-                .Where(index => index.IsUnique && !index.IsPrimaryKey)
-                .Where(index => index.Columns.Count == columns.Count &&
-                                index.Columns.All(ic =>
-                                    columns.Any(c => c.Equals(ic, StringComparison.OrdinalIgnoreCase))))
-                .Select(index => index.Name)
-                .ToList();
-
-            foreach (var name in enforcing)
-                DropIndex(name);
+            DropUniqueConstraint(tableName, constraintName, columns);
+            return;
         }
 
         // Remove constraint from schema
         m_schema.DropConstraint(tableName, constraintName);
+    }
+
+    /// <summary>
+    /// Drops a UNIQUE constraint with the index that enforces it, and no other index.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The index is one of two. <c>ADD CONSTRAINT</c> makes an index of the constraint's own name;
+    /// <c>CREATE TABLE</c> makes an implicit one for the columns, which serves every UNIQUE it has on
+    /// them and goes with the last.
+    /// </para>
+    /// <para>
+    /// In 15.1.0 and before every unique index over the same columns went. So did one the user had
+    /// created, and that of another UNIQUE, and the duplicates it was there to refuse were accepted.
+    /// </para>
+    /// </remarks>
+    private void DropUniqueConstraint(string tableName, string constraintName, IReadOnlyList<string> columns)
+    {
+        bool IsOverTheColumns(IReadOnlyList<string> names) =>
+            names.Count == columns.Count &&
+            names.All(name => columns.Any(column => column.Equals(name, StringComparison.OrdinalIgnoreCase)));
+
+        var indexes = GetTableIndexes(tableName)
+            .Where(index => index.IsUnique && !index.IsPrimaryKey && IsOverTheColumns(index.Columns))
+            .ToList();
+
+        // By its ending, for the table may have had another name when the constraint was added.
+        var own = indexes.FirstOrDefault(index => !index.IsImplicit &&
+            index.Name.StartsWith("UQ_", StringComparison.OrdinalIgnoreCase) &&
+            index.Name.EndsWith($"_{constraintName}", StringComparison.OrdinalIgnoreCase));
+
+        m_schema.DropConstraint(tableName, constraintName, isOwnIndexOnly: own != null);
+
+        if (own != null)
+        {
+            DropIndex(own.Name);
+            return;
+        }
+
+        var table = m_schema.GetTable(tableName)!;
+        var isStillAsked = (table.UniqueConstraints ?? []).Any(IsOverTheColumns) ||
+            columns.Count == 1 && table.GetColumn(columns[0]) is { IsUnique: true };
+
+        if (isStillAsked)
+            return;
+
+        foreach (var index in indexes.Where(index => index.IsImplicit))
+            DropIndex(index.Name);
     }
 
     #endregion
@@ -1041,6 +1088,8 @@ public sealed partial class WitSqlEngine
     /// <returns>The next auto-increment value.</returns>
     public long GetNextAutoIncrement(string tableName)
     {
+        MoveRowIdSinceSavepoint(tableName);
+
         // Pass the current transaction to avoid lock conflicts
         return m_schema.GetNextRowId(tableName, m_currentTransaction);
     }
@@ -1054,6 +1103,10 @@ public sealed partial class WitSqlEngine
     /// <param name="minValue">The minimum value the counter should be at.</param>
     public void EnsureAutoIncrementAtLeast(string tableName, long minValue)
     {
+        // Only where it moves: what another session has added to it is not this transaction's to write
+        if (m_savepoints.Count > 0 && m_schema.GetCurrentRowId(tableName) < minValue)
+            MoveRowIdSinceSavepoint(tableName);
+
         m_schema.EnsureRowIdAtLeast(tableName, minValue, m_currentTransaction);
     }
 

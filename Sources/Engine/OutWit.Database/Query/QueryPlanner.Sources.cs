@@ -29,7 +29,8 @@ public sealed partial class QueryPlanner
         // For multiple tables in FROM (implicit cross joins), optimize the order
         if (select.FromClause.Count > 1)
         {
-            return CreateOptimizedMultiTableIterator(select.FromClause, select.WhereClause);
+            return CreateOptimizedMultiTableIterator(select.FromClause, select.WhereClause,
+                select.SelectList.Any(item => item.IsStar));
         }
 
         // Single table source (may be a join)
@@ -42,7 +43,8 @@ public sealed partial class QueryPlanner
     /// </summary>
     private IResultIterator CreateOptimizedMultiTableIterator(
         IReadOnlyList<TableSource> tables, 
-        WitSqlExpression? whereClause)
+        WitSqlExpression? whereClause,
+        bool hasStar)
     {
         // A LATERAL item reads the row beside it, so it cannot be moved before the source it
         // reads - reordering is off whenever one is present. The optimiser has no way to know that
@@ -65,6 +67,7 @@ public sealed partial class QueryPlanner
 
         // Start with the first table source (with index optimization)
         var iterator = CreateTableSourceIterator(orderedTables[0], whereClause);
+        var widths = new List<int> { iterator.Schema.Count };
 
         // Handle implicit cross joins
         for (int i = 1; i < orderedTables.Count; i++)
@@ -81,9 +84,30 @@ public sealed partial class QueryPlanner
 
             var rightIterator = CreateTableSourceIterator(orderedTables[i], null);
             iterator = new IteratorJoin(iterator, rightIterator, JoinType.Cross, null, m_context);
+            widths.Add(rightIterator.Schema.Count);
         }
 
-        return iterator;
+        // A star gives the columns in the order the tables are written in, whatever order they are
+        // joined in. Every other list names its columns.
+        return hasStar && !orderedTables.SequenceEqual(tables)
+            ? new IteratorReorderColumns(iterator, PositionsAsWritten(tables, orderedTables, widths))
+            : iterator;
+    }
+
+    private static int[] PositionsAsWritten(
+        IReadOnlyList<TableSource> written,
+        IReadOnlyList<TableSource> joined,
+        IReadOnlyList<int> widths)
+    {
+        var positions = new List<int>();
+
+        foreach (var table in written)
+        {
+            var place = joined.TakeWhile(other => !ReferenceEquals(other, table)).Count();
+            positions.AddRange(Enumerable.Range(widths.Take(place).Sum(), widths[place]));
+        }
+
+        return positions.ToArray();
     }
 
     #endregion
@@ -179,39 +203,9 @@ public sealed partial class QueryPlanner
             return CreateInformationSchemaIterator(simple);
         }
 
-        // Then check if it's a CTE reference
-        var cteDef = TryGetCteDefinition(simple.TableName);
-        if (cteDef != null)
-        {
-            // Check if this is a recursive CTE and we have a working table
-            if (IsRecursiveCte(simple.TableName))
-            {
-                var workingTable = GetRecursiveWorkingTable(simple.TableName);
-                if (workingTable != null)
-                {
-                    // Use the working table for recursive iteration with proper schema
-                    var schema = GetRecursiveWorkingTableSchema(simple.TableName);
-                    var inMemoryIterator = schema != null
-                        ? new IteratorInMemory(workingTable, schema)
-                        : new IteratorInMemory(workingTable);
-                    return WrapWithAlias(inMemoryIterator, simple.Alias ?? simple.TableName);
-                }
-                
-                // First access to recursive CTE - execute it fully
-                return CreateRecursiveCteIterator(cteDef, simple.Alias ?? simple.TableName);
-            }
-            
-            // For non-recursive CTEs, check if we have cached results
-            var cached = TryGetCachedCte(simple.TableName);
-            if (cached != null)
-            {
-                // Use cached results
-                var cachedIterator = new IteratorInMemory(cached.Rows, cached.Schema);
-                return WrapWithAlias(cachedIterator, simple.Alias ?? simple.TableName);
-            }
-            
-            return CreateCteIterator(cteDef, simple.Alias ?? simple.TableName);
-        }
+        // Then check if it's the name of a query of a WITH
+        if (m_context.Ctes?.Find(simple.TableName) is { } scope)
+            return CreateCteIterator(scope, simple.TableName, simple.Alias ?? simple.TableName);
 
         // Then check if it's a view
         var view = m_context.Database.GetView(simple.TableName);
@@ -232,8 +226,8 @@ public sealed partial class QueryPlanner
     {
         var viewSelect = view.ResolveQuery();
 
-        // Recursively plan the view query
-        var viewIterator = Plan(viewSelect);
+        // A view reads what it read when it was made, whatever the query around it calls its own
+        var viewIterator = m_context.Ctes == null ? Plan(viewSelect) : PlanInScope(null, () => Plan(viewSelect));
         return WrapWithAlias(viewIterator, alias);
     }
 
@@ -278,7 +272,7 @@ public sealed partial class QueryPlanner
         if (joinOptimizer.ShouldSwapJoinSides(join))
         {
             // Swap left and right for better performance
-            return new IteratorJoin(right, left, join.JoinType, join.OnCondition, m_context);
+            return new IteratorJoin(right, left, join.JoinType, join.OnCondition, m_context, isSwapped: true);
         }
 
         return new IteratorJoin(left, right, join.JoinType, join.OnCondition, m_context);

@@ -16,7 +16,7 @@ namespace OutWit.Database.Iterators;
 /// This is <c>LATERAL</c> and <c>CROSS</c>/<c>OUTER APPLY</c> - one capability with two spellings,
 /// both drop-in targets have it, and the correlation machinery already existed: a subquery in
 /// <c>EXISTS</c>, in <c>IN</c> or in a scalar position is planned with
-/// <c>ContextExecution.OuterRow</c> set, and column resolution falls back to it. All this does is
+/// <c>ContextExecution.Outer</c> set, and column resolution falls back to it. All this does is
 /// reach the same mechanism from a table source.
 /// </para>
 /// <para>
@@ -37,13 +37,15 @@ public sealed class IteratorLateral : IteratorBase
     private readonly string? m_alias;
     private readonly IReadOnlyList<string>? m_columnAliases;
 
-    private IReadOnlyList<WitSqlColumnInfo> m_schema = [];
+    private readonly IReadOnlyList<WitSqlColumnInfo> m_schema;
+    private readonly string[] m_rightNames;
+    private readonly JoinRowBuilder m_rows;
+
     private WitSqlRow m_current;
 
     private IResultIterator? m_right;
     private WitSqlRow m_outerRow;
     private bool m_outerRowEmitted;
-    private bool m_hasOuterRow;
 
     #endregion
 
@@ -60,6 +62,16 @@ public sealed class IteratorLateral : IteratorBase
         m_columnAliases = columnAliases;
         m_current = new WitSqlRow([], []);
         m_outerRow = new WitSqlRow([], []);
+
+        // Known before the first row: whoever plans over this one asks for its columns, and a SELECT *
+        // that is told of none gives none. The right side does not exist until an outer row does, but
+        // planning it once without one gives the column list, which does not depend on the values -
+        // only the plan does.
+        var right = RightSchema();
+
+        m_schema = [.. m_left.Schema, .. right];
+        m_rightNames = right.Select(column => column.Name).ToArray();
+        m_rows = new JoinRowBuilder(m_left.Schema, right);
     }
 
     #endregion
@@ -72,13 +84,7 @@ public sealed class IteratorLateral : IteratorBase
         m_left.Open();
 
         m_right = null;
-        m_hasOuterRow = false;
         m_outerRowEmitted = false;
-
-        // The schema needs the right side's shape, and the right side does not exist until an outer
-        // row does. Planning it once with no outer row gives the column list, which does not depend
-        // on the values - only the plan does.
-        m_schema = [.. m_left.Schema, .. RightSchema()];
     }
 
     public override bool MoveNext()
@@ -104,7 +110,6 @@ public sealed class IteratorLateral : IteratorBase
                 return false;
 
             m_outerRow = m_left.Current;
-            m_hasOuterRow = true;
             m_outerRowEmitted = false;
             OpenRight();
         }
@@ -114,7 +119,6 @@ public sealed class IteratorLateral : IteratorBase
     {
         CloseRight();
         m_left.Reset();
-        m_hasOuterRow = false;
         base.Reset();
     }
 
@@ -137,8 +141,8 @@ public sealed class IteratorLateral : IteratorBase
 
     private void OpenRight()
     {
-        var saved = m_context.OuterRow;
-        m_context.OuterRow = m_outerRow;
+        var saved = m_context.Outer;
+        m_context.Outer = new ContextOuterRow(m_outerRow, saved);
 
         try
         {
@@ -147,14 +151,14 @@ public sealed class IteratorLateral : IteratorBase
         }
         finally
         {
-            m_context.OuterRow = saved;
+            m_context.Outer = saved;
         }
     }
 
     private bool MoveRight()
     {
-        var saved = m_context.OuterRow;
-        m_context.OuterRow = m_outerRow;
+        var saved = m_context.Outer;
+        m_context.Outer = new ContextOuterRow(m_outerRow, saved);
 
         try
         {
@@ -167,7 +171,7 @@ public sealed class IteratorLateral : IteratorBase
         }
         finally
         {
-            m_context.OuterRow = saved;
+            m_context.Outer = saved;
         }
     }
 
@@ -179,7 +183,7 @@ public sealed class IteratorLateral : IteratorBase
 
     private IReadOnlyList<WitSqlColumnInfo> RightSchema()
     {
-        var saved = m_context.OuterRow;
+        var saved = m_context.Outer;
 
         try
         {
@@ -207,7 +211,7 @@ public sealed class IteratorLateral : IteratorBase
         }
         finally
         {
-            m_context.OuterRow = saved;
+            m_context.Outer = saved;
         }
     }
 
@@ -221,29 +225,16 @@ public sealed class IteratorLateral : IteratorBase
     /// </summary>
     private WitSqlRow Combine(WitSqlRow outer, WitSqlRow? inner)
     {
-        var rightColumns = m_schema.Count - m_left.Schema.Count;
-        var values = new WitSqlValue[outer.Values.Count + rightColumns];
-        var names = new string[values.Length];
+        if (inner is not { } innerRow)
+            return m_rows.Combine(outer, null);
 
-        for (var i = 0; i < outer.Values.Count; i++)
-        {
-            values[i] = outer.Values[i];
-            names[i] = outer.ColumnNames[i];
-        }
+        // Under the names of the derived column list, where there is one
+        var values = new WitSqlValue[m_rightNames.Length];
 
-        for (var i = 0; i < rightColumns; i++)
-        {
-            var column = m_schema[m_left.Schema.Count + i];
-            var qualified = m_alias is null ? column.Name : $"{m_alias}.{column.Name}";
+        for (var i = 0; i < values.Length; i++)
+            values[i] = i < innerRow.Values.Count ? innerRow.Values[i] : WitSqlValue.Null;
 
-            values[outer.Values.Count + i] = inner is { } innerRow && i < innerRow.Values.Count
-                ? innerRow.Values[i]
-                : WitSqlValue.Null;
-
-            names[outer.Values.Count + i] = qualified;
-        }
-
-        return new WitSqlRow(values, names);
+        return m_rows.Combine(outer, new WitSqlRow(values, m_rightNames));
     }
 
     #endregion

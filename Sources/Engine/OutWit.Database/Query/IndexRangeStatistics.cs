@@ -120,7 +120,10 @@ public sealed class IndexRangeStatistics : IIndexRangeStatistics
 
         try
         {
-            return WitTypeConverter.SerializeIndexKey([WitSqlValue.FromObject(value)], [column.Type]);
+            // 5.5 beside whole numbers has no key, and sits nowhere between them.
+            return IndexKeyAlignment.TryAlign(WitSqlValue.FromObject(value), column.Type, out var aligned)
+                ? WitTypeConverter.SerializeIndexKey([aligned], [column.Type])
+                : null;
         }
         catch
         {

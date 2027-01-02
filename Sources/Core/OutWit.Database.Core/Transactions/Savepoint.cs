@@ -3,51 +3,30 @@ using OutWit.Database.Core.Comparers;
 namespace OutWit.Database.Core.Transactions
 {
     /// <summary>
-    /// Represents a savepoint within a transaction.
-    /// Stores the state of changes at the time the savepoint was created.
+    /// A savepoint within a transaction: what every key changed since it held before the change.
     /// </summary>
+    /// <remarks>
+    /// In 15.1.0 and before a savepoint was a copy of all the transaction had written by then, so each
+    /// one cost as much as the whole transaction before it. What is kept now is paid for by the keys that
+    /// change after it, which is what lets the engine set one before every statement.
+    /// </remarks>
     internal sealed class Savepoint
     {
         #region Fields
 
-        private readonly Dictionary<byte[], (byte[]? NewValue, byte[]? OldValue)> m_changesSnapshot;
-        private readonly HashSet<byte[]> m_deletedKeysSnapshot;
+        private readonly Dictionary<byte[], (byte[]? NewValue, byte[]? OldValue)?> m_before = new(ByteArrayComparer.Default);
 
         #endregion
 
         #region Constructors
 
         /// <summary>
-        /// Creates a new savepoint with a snapshot of the current transaction state.
+        /// Creates a savepoint at which nothing has changed yet.
         /// </summary>
         /// <param name="name">The name of the savepoint.</param>
-        /// <param name="changes">Current changes in the transaction.</param>
-        /// <param name="deletedKeys">Current deleted keys in the transaction.</param>
-        public Savepoint(
-            string name,
-            Dictionary<byte[], (byte[]? NewValue, byte[]? OldValue)> changes,
-            HashSet<byte[]> deletedKeys)
+        public Savepoint(string name)
         {
             Name = name;
-            CreatedAt = DateTime.UtcNow;
-
-            var comparer = ByteArrayComparer.Default;
-
-            // Create deep copies of the state
-            m_changesSnapshot = new Dictionary<byte[], (byte[]?, byte[]?)>(comparer);
-            foreach (var kvp in changes)
-            {
-                m_changesSnapshot[kvp.Key.ToArray()] = (
-                    kvp.Value.NewValue?.ToArray(),
-                    kvp.Value.OldValue?.ToArray()
-                );
-            }
-
-            m_deletedKeysSnapshot = new HashSet<byte[]>(comparer);
-            foreach (var key in deletedKeys)
-            {
-                m_deletedKeysSnapshot.Add(key.ToArray());
-            }
         }
 
         #endregion
@@ -55,29 +34,21 @@ namespace OutWit.Database.Core.Transactions
         #region Functions
 
         /// <summary>
-        /// Restores the transaction state to this savepoint.
+        /// Remembers what a key held, unless it is remembered from an earlier moment already.
         /// </summary>
-        /// <param name="changes">The changes dictionary to restore.</param>
-        /// <param name="deletedKeys">The deleted keys set to restore.</param>
-        public void Restore(
-            Dictionary<byte[], (byte[]? NewValue, byte[]? OldValue)> changes,
-            HashSet<byte[]> deletedKeys)
+        /// <param name="key">The key about to change.</param>
+        /// <param name="entry">What the transaction had for it, or null when it had not touched it.</param>
+        public void Remember(byte[] key, (byte[]? NewValue, byte[]? OldValue)? entry)
         {
-            changes.Clear();
-            deletedKeys.Clear();
+            m_before.TryAdd(key, entry);
+        }
 
-            foreach (var kvp in m_changesSnapshot)
-            {
-                changes[kvp.Key.ToArray()] = (
-                    kvp.Value.NewValue?.ToArray(),
-                    kvp.Value.OldValue?.ToArray()
-                );
-            }
-
-            foreach (var key in m_deletedKeysSnapshot)
-            {
-                deletedKeys.Add(key.ToArray());
-            }
+        /// <summary>
+        /// Forgets what has been remembered: the transaction is back at this savepoint.
+        /// </summary>
+        public void Clear()
+        {
+            m_before.Clear();
         }
 
         #endregion
@@ -90,14 +61,10 @@ namespace OutWit.Database.Core.Transactions
         public string Name { get; }
 
         /// <summary>
-        /// Gets when the savepoint was created.
+        /// Gets what each key changed since the savepoint held at it. Null is a key the transaction
+        /// had not touched by then.
         /// </summary>
-        public DateTime CreatedAt { get; }
-
-        /// <summary>
-        /// Gets the number of changes at the time of savepoint creation.
-        /// </summary>
-        public int ChangeCount => m_changesSnapshot.Count;
+        public IReadOnlyDictionary<byte[], (byte[]? NewValue, byte[]? OldValue)?> Before => m_before;
 
         #endregion
     }

@@ -117,6 +117,19 @@ action:
     NO ACTION | RESTRICT | CASCADE | SET NULL | SET DEFAULT
 ```
 
+**A primary key holds no `NULL`.** Every column of it is `NOT NULL`, whether or not the definition says so, and a
+column declared `NULL` cannot be part of it. A table created by 15.1.0 or before takes `NULL` in its key until
+`ALTER TABLE ... ALTER COLUMN ... SET NOT NULL` is carried out on it.
+
+**What a foreign key does to other rows** is done by the rules of their table: its triggers fire, its `CHECK` and
+`NOT NULL` conditions hold, and a changed key goes on to the rows that refer to those in their turn. `SET DEFAULT`
+needs a default that is there. A trigger that would keep a row the cascade has to take or to change makes the statement
+fail. A key with `NULL` in one of its columns refers to nothing, and a row may refer to itself. Rows are checked one
+after another: an `INSERT` of several rows names a parent before its children.
+
+**A `BIGINT` key of one column, and one with `AUTOINCREMENT`, makes its own values.** An `INSERT` that leaves it out
+or gives `NULL` for it gets the next number.
+
 **Examples:**
 
 ```sql
@@ -182,6 +195,18 @@ ALTER TABLE Users RENAME TO Accounts;
 ALTER TABLE Users RENAME COLUMN Username TO Login;
 ALTER TABLE Users ALTER COLUMN Email SET NOT NULL;
 ```
+
+**A new name** of a table or a column reaches everything that says the old one: keys, unique constraints, indexes,
+the foreign keys of this table and of others, conditions, computed columns, triggers, views, functions and procedures.
+A column that a view gives back keeps its name there. A `SELECT *` gives the new one.
+
+**A dropped column** takes with it the indexes, the foreign keys, the unique constraints and the conditions that are
+built on it. It is refused while it is part of the primary key, while a computed column is made of it, and while a
+foreign key of another table refers to it. Triggers and views that name it are not looked at.
+
+In 15.1.0 and before a new name reached only the table or the column itself, its indexes in part, and the key
+generator. A file whose tables were renamed there keeps the old names where they are: the foreign keys and triggers
+have to be written anew.
 
 ### 2.4 CREATE INDEX
 
@@ -528,6 +553,16 @@ The grouping expressions ride along for the clause's benefit and are removed bef
 returned, so `LIMIT` and `DISTINCT` see exactly the columns the query asked for. A query that has
 neither clause carries nothing extra.
 
+#### `HAVING` without `GROUP BY`
+
+The whole table is then one group, and there is one row or none:
+
+```sql
+SELECT COUNT(*) FROM Orders HAVING COUNT(*) > 5;
+```
+
+A condition on single rows belongs into `WHERE`: a bare column in such a `HAVING` is refused.
+
 #### What a grouped query may name at all
 
 **Every column must either appear in the `GROUP BY` clause or be used inside an aggregate** — in the
@@ -553,6 +588,19 @@ this engine.
 A `*` stands for the columns it names — so `SELECT *, Amount * 2 FROM Orders` returns every column
 and the computed one, and `SELECT * FROM Orders GROUP BY Id, Status, Amount` returns the grouped rows
 in full.
+
+#### What a name in `ORDER BY` stands for
+
+A bare name is a column of the **result** first, by the name that `AS` gives it or by its own, and a column of the
+tables after that, as in PostgreSQL, SQL Server and SQLite. Inside an expression, and with a table before it, it is a
+column of the tables:
+
+```sql
+SELECT Price * Quantity AS Total FROM Items ORDER BY Total;      -- by the result
+SELECT Upper(Name) AS Name FROM Users ORDER BY Name;             -- by the result, in capitals
+SELECT Upper(Name) AS Name FROM Users ORDER BY Users.Name;       -- by the column of the table
+SELECT Name FROM Users ORDER BY Age;                             -- by what is not given back
+```
 
 #### `ORDER BY <position>`
 
@@ -627,7 +675,15 @@ INSERT INTO table_name [(column_list)]
 INSERT INTO table_name [(column_list)]
     select_statement
     [RETURNING select_list];
+
+INSERT INTO table_name DEFAULT VALUES
+    [RETURNING select_list];
 ```
+
+With a column list a row gives exactly one value for each column it names. Without one the values go to the columns
+in their order, computed columns and `ROWVERSION` left out; they may end early, and the columns after them get their
+defaults. A column the table does not have, one that is named twice, and a value without a column are refused, before
+the first row is written. In 15.1.0 and before they were passed over.
 
 **Examples:**
 
@@ -666,6 +722,8 @@ SET column_name = expression [, column_name = expression ...]
 [WHERE condition]
 [RETURNING select_list];
 ```
+
+A column the table does not have is refused, whether or not a row matches. In 15.1.0 and before it was passed over.
 
 **Examples:**
 
@@ -735,6 +793,10 @@ RETURNING Id, Username, Email;
 - `_` - matches any single character
 - `ESCAPE char` - escape character for literal % or _
 
+`LIKE` does not tell upper case from lower case: `'HELLO' LIKE 'hello%'` is true, as in SQLite and unlike PostgreSQL. `GLOB`,
+`=`, `INSTR` and `REPLACE` do. In the EF Core provider `StartsWith` and `EndsWith` are a `LIKE`, and `Contains` is an
+`INSTR`.
+
 ### 4.2 Logical Operators
 
 | Operator | Description | Example                                |
@@ -752,10 +814,13 @@ Precedence: `NOT` > `AND` > `OR`
 | `+`      | Addition       | `Price + Tax`      |
 | `-`      | Subtraction    | `Total - Discount` |
 | `*`      | Multiplication | `Quantity * Price` |
-| `/`      | Division       | `Total / Count`    |
-| `%`      | Modulo         | `Id % 10`          |
+| `/`      | Division; `7 / 2` is `3.5` | `Total / Count` |
+| `%`      | What is left of a division, with the sign of the left side; `10.5 % 3` is `1.5` | `Id % 10` |
 | `-expr`  | Unary minus    | `-Balance`         |
 | `+expr`  | Unary plus     | `+Value`           |
+
+With a `DECIMAL` on either side the result is a `DECIMAL`, and with a `DOUBLE` a `DOUBLE`. Division by zero gives `NULL`, and
+so does every operator with a `NULL` beside it.
 
 ### 4.4 String Operators
 
@@ -832,12 +897,19 @@ SELECT IIF(IsActive, 'Yes', 'No') AS ActiveText FROM Users;
 | ---------------------- | --------------------- | -------------------------- |
 | `COUNT(*)`             | Count all rows        | `COUNT(*)`                 |
 | `COUNT(expr)`          | Count non-null values | `COUNT(Email)`             |
-| `COUNT(DISTINCT expr)` | Count distinct values | `COUNT(DISTINCT Status)`   |
+| `COUNT(DISTINCT expr)` | Count distinct values; `DISTINCT` works in every aggregate | `COUNT(DISTINCT Status)`   |
 | `SUM(expr)`            | Sum of values         | `SUM(TotalAmount)`         |
 | `AVG(expr)`            | Average               | `AVG(Price)`               |
 | `MIN(expr)`            | Minimum value         | `MIN(CreatedAt)`           |
 | `MAX(expr)`            | Maximum value         | `MAX(Price)`               |
-| `GROUP_CONCAT(expr)`   | Concatenate values    | `GROUP_CONCAT(Name, ', ')` |
+| `GROUP_CONCAT(expr [, sep])` | Concatenate values, with a comma between them or the separator given | `GROUP_CONCAT(Name, ', ')` |
+| `STRING_AGG(expr, sep)` | The same under its standard name | `STRING_AGG(Name, ', ')` |
+
+An aggregate takes one argument, and these two take a separator beside it. The least of several values of one row is
+`LEAST(a, b, ...)`, not `MIN(a, b)`.
+
+**Every function checks how many arguments it is given**, and a call with too few or too many is refused when the
+statement is read, as is the name of a function that is not there.
 
 ### 5.2 String Functions
 
@@ -852,21 +924,21 @@ SELECT IIF(IsActive, 'Yes', 'No') AS ActiveText FROM Users;
 | `SUBSTRING(str, start, len)` | Same as SUBSTR                     |                                  |
 | `LEFT(str, n)`               | Left n characters                  | `LEFT(Title, 20)`                |
 | `RIGHT(str, n)`              | Right n characters                 | `RIGHT(Code, 4)`                 |
-| `TRIM(str)`                  | Remove leading/trailing whitespace | `TRIM(Input)`                    |
-| `LTRIM(str)`                 | Remove leading whitespace          | `LTRIM(Input)`                   |
-| `RTRIM(str)`                 | Remove trailing whitespace         | `RTRIM(Input)`                   |
-| `TRIM(chars FROM str)`       | Remove specific characters         | `TRIM('x' FROM str)`             |
+| `TRIM(str [, chars])`        | Remove whitespace, or any of the characters given, at both ends | `TRIM(Input)`, `TRIM(Code, '0-')` |
+| `LTRIM(str [, chars])`       | The same at the beginning          | `LTRIM(Input)`                   |
+| `RTRIM(str [, chars])`       | The same at the end                | `RTRIM(Input)`                   |
 | `REPLACE(str, old, new)`     | Replace occurrences                | `REPLACE(Text, 'old', 'new')`    |
 | `INSTR(str, substr)`         | Find position (1-based)            | `INSTR(Email, '@')`              |
-| `POSITION(substr IN str)`    | Same as INSTR                      |                                  |
-| `CONCAT(str1, str2, ...)`    | Concatenate strings                | `CONCAT(First, ' ', Last)`       |
-| `CONCAT_WS(sep, str1, ...)`  | Concatenate with separator         | `CONCAT_WS(', ', City, Country)` |
+| `POSITION(substr, str)`      | Same as INSTR, the other way round | `POSITION('@', Email)`           |
+| `CONCAT(str1, str2, ...)`    | Concatenate strings; `NULL` if one of them is | `CONCAT(First, ' ', Last)` |
+| `CONCAT_WS(sep, str1, ...)`  | Concatenate with separator; a `NULL` is left out | `CONCAT_WS(', ', City, Country)` |
 | `REVERSE(str)`               | Reverse string                     | `REVERSE(str)`                   |
 | `REPEAT(str, n)`             | Repeat string n times              | `REPEAT('*', 10)`                |
 | `SPACE(n)`                   | Generate n spaces                  | `SPACE(5)`                       |
-| `LPAD(str, len, pad)`        | Left pad                           | `LPAD(Id, 10, '0')`              |
-| `RPAD(str, len, pad)`        | Right pad                          | `RPAD(Name, 20, ' ')`            |
-| `FORMAT(str, args...)`       | Format string                      | `FORMAT('Hello {0}', Name)`      |
+| `LPAD(str, len [, pad])`     | Left pad, with blanks or the text given | `LPAD(Id, 10, '0')`         |
+| `RPAD(str, len [, pad])`     | Right pad                          | `RPAD(Name, 20, '. ')`           |
+| `FORMAT(str, args...)`       | A text with the values put at `{0}`, `{1}` | `FORMAT('Hello {0}', Name)` |
+| `FORMAT(value, format)`      | A number or a date in a format of .NET | `FORMAT(Price, 'N2')`        |
 
 ### 5.3 Numeric Functions
 
@@ -874,15 +946,18 @@ SELECT IIF(IsActive, 'Yes', 'No') AS ActiveText FROM Users;
 | ------------------------------- | ----------------------- | ----------------------------- |
 | `ABS(x)`                        | Absolute value          | `ABS(-5)` → `5`               |
 | `SIGN(x)`                       | Sign (-1, 0, 1)         | `SIGN(-5)` → `-1`             |
-| `ROUND(x, n)`                   | Round to n decimals     | `ROUND(3.14159, 2)` → `3.14`  |
+| `ROUND(x [, n])`                | Round to n decimals, or before the point with an n below zero; half way to the even one | `ROUND(3.14159, 2)` → `3.14`, `ROUND(1234, -2)` → `1200` |
 | `FLOOR(x)`                      | Round down              | `FLOOR(3.7)` → `3`            |
 | `CEIL(x)` / `CEILING(x)`        | Round up                | `CEIL(3.2)` → `4`             |
-| `TRUNC(x, n)`                   | Truncate to n decimals  | `TRUNC(3.14159, 2)` → `3.14`  |
-| `MOD(x, y)`                     | Modulo                  | `MOD(10, 3)` → `1`            |
+| `TRUNC(x [, n])`                | Cut to n decimals       | `TRUNC(3.14159, 2)` → `3.14`  |
+| `MOD(x, y)`                     | The same as `x % y`     | `MOD(10.5, 3)` → `1.5`        |
+| `LEAST(a, b, ...)`              | The least of the values of a row; `NULL` if one of them is | `LEAST(Price, 100)` |
+| `GREATEST(a, b, ...)`           | The greatest of them    | `GREATEST(Changed, Created)`  |
 | `POWER(x, y)`                   | x raised to y           | `POWER(2, 10)` → `1024`       |
 | `SQRT(x)`                       | Square root             | `SQRT(16)` → `4`              |
 | `EXP(x)`                        | e raised to x           | `EXP(1)` → `2.718...`         |
-| `LOG(x)`                        | Natural logarithm       | `LOG(10)` → `2.302...`        |
+| `LOG(x)`, `LN(x)`               | Natural logarithm       | `LOG(10)` → `2.302...`        |
+| `LOG(base, x)`                  | Logarithm to a base     | `LOG(3, 81)` → `4`            |
 | `LOG10(x)`                      | Base-10 logarithm       | `LOG10(100)` → `2`            |
 | `LOG2(x)`                       | Base-2 logarithm        | `LOG2(8)` → `3`               |
 | `SIN(x)`, `COS(x)`, `TAN(x)`    | Trigonometric           | `SIN(0)` → `0`                |
@@ -893,6 +968,8 @@ SELECT IIF(IsActive, 'Yes', 'No') AS ActiveText FROM Users;
 | `RADIANS(deg)`                  | Degrees to radians      | `RADIANS(180)` → `3.14159...` |
 | `RANDOM()`                      | Random float [0, 1)     | `RANDOM()`                    |
 | `RANDOM(min, max)`              | Random in range         | `RANDOM(1, 100)`              |
+
+`ABS`, `ROUND`, `FLOOR`, `CEIL`, `TRUNC` and `AVG` of a `DECIMAL` are a `DECIMAL` with all of its digits.
 
 ### 5.4 Date and Time Functions
 
@@ -910,9 +987,9 @@ SELECT IIF(IsActive, 'Yes', 'No') AS ActiveText FROM Users;
 | `HOUR(dt)`                  | Extract hour (0-23)    | `HOUR(CreatedAt)`             |
 | `MINUTE(dt)`                | Extract minute         | `MINUTE(CreatedAt)`           |
 | `SECOND(dt)`                | Extract second         | `SECOND(CreatedAt)`           |
-| `DAYOFWEEK(dt)`             | Day of week (1=Sunday) | `DAYOFWEEK(CreatedAt)`        |
+| `DAYOFWEEK(dt)`             | Day of week, 0 (Sunday) to 6, as in .NET | `DAYOFWEEK(CreatedAt)` |
 | `DAYOFYEAR(dt)`             | Day of year (1-366)    | `DAYOFYEAR(CreatedAt)`        |
-| `WEEKOFYEAR(dt)`            | Week of year           | `WEEKOFYEAR(CreatedAt)`       |
+| `WEEKOFYEAR(dt)`            | Week of year (ISO 8601) | `WEEKOFYEAR(CreatedAt)`      |
 | `QUARTER(dt)`               | Quarter (1-4)          | `QUARTER(CreatedAt)`          |
 | `DATEADD(part, n, dt)`      | Add interval           | `DATEADD('day', 7, NOW())`    |
 | `DATEDIFF(part, dt1, dt2)`  | Difference             | `DATEDIFF('day', Start, End)` |
@@ -920,7 +997,26 @@ SELECT IIF(IsActive, 'Yes', 'No') AS ActiveText FROM Users;
 | `MAKEDATE(year, dayofyear)` | Create date            | `MAKEDATE(2024, 100)`         |
 | `MAKETIME(h, m, s)`         | Create time            | `MAKETIME(14, 30, 0)`         |
 
-**DATEADD/DATEDIFF Parts:** `'year'`, `'month'`, `'day'`, `'hour'`, `'minute'`, `'second'`, `'millisecond'`
+**DATEADD/DATEDIFF Parts:** `'year'`, `'month'`, `'week'`, `'day'`, `'hour'`, `'minute'`, `'second'`, `'millisecond'`
+
+- A `DATE` is its first moment wherever a date and time is asked for: `HOUR` of it is 0, and `DATEADD('hour', 36, Day)`
+  gives a `DATETIME`. `HOUR`, `MINUTE`, `SECOND` and `MILLISECOND` take a `TIME` and an `INTERVAL` too.
+- `DATEADD` takes a part of a day, an hour or a second: `DATEADD('day', 1.5, At)`. Of years and months it adds whole ones.
+- `DATEDIFF` counts whole days, hours and so on between the two moments, and for `'year'` and `'month'` the difference of the
+  numbers in the calendar: from 31 December to 1 January it is one year.
+
+**STRFTIME** replaces a `%` and the letter behind it, and leaves the rest of the format as it stands:
+
+| | | | |
+| ---- | ----------------- | ---- | --------------------------------------------------------- |
+| `%Y` | Year, `2024`      | `%f` | Microseconds, six digits                                  |
+| `%m` | Month, `01`-`12`  | `%j` | Day of the year, `001`-`366`                              |
+| `%d` | Day, `01`-`31`    | `%w` | Day of the week, `0` (Sunday) to `6`                      |
+| `%H` | Hour, `00`-`23`   | `%W` | Week of the year, `00`-`53`, counted from its first Monday |
+| `%M` | Minute            | `%%` | A percent sign                                            |
+| `%S` | Second            |      |                                                           |
+
+A format with no `%` in it is one of .NET: `'yyyy-MM-dd'`.
 
 ### 5.5 ID Generation Functions
 
@@ -957,7 +1053,7 @@ DROP SEQUENCE order_id;
 | Function              | Description          | Example                          |
 | --------------------- | -------------------- | -------------------------------- |
 | `CAST(expr AS type)`  | Convert type         | `CAST('123' AS INT)`             |
-| `CONVERT(type, expr)` | Convert type (alt)   | `CONVERT(INT, '123')`            |
+| `CONVERT(expr, 'type')` | Convert type (alt) | `CONVERT('123', 'INT')`          |
 | `TOSTRING(expr)`      | Convert to string    | `TOSTRING(123)`                  |
 | `TOINT(expr)`         | Convert to integer   | `TOINT('123')`                   |
 | `TODOUBLE(expr)`      | Convert to double    | `TODOUBLE('3.14')`               |
@@ -966,9 +1062,9 @@ DROP SEQUENCE order_id;
 | `TODATE(expr)`        | Convert to date      | `TODATE('2024-01-01')`           |
 | `TODATETIME(expr)`    | Convert to datetime  | `TODATETIME('2024-01-01 12:00')` |
 | `TOGUID(expr)`        | Convert to GUID      | `TOGUID('...')`                  |
-| `HEX(blob)`           | Binary to hex string | `HEX(PasswordHash)`              |
+| `HEX(blob)`           | Binary to hex string; of a text its bytes in UTF-8 | `HEX(PasswordHash)` |
 | `UNHEX(str)`          | Hex string to binary | `UNHEX('48656C6C6F')`            |
-| `BASE64(blob)`        | Binary to base64     | `BASE64(Data)`                   |
+| `BASE64(blob)`        | Binary to base64; of a text its bytes in UTF-8 | `BASE64(Data)` |
 | `UNBASE64(str)`       | Base64 to binary     | `UNBASE64('SGVsbG8=')`           |
 
 ### 5.7 Null Handling Functions
@@ -987,7 +1083,6 @@ DROP SEQUENCE order_id;
 | `DATABASE()`          | Current database name     | `DATABASE()`                 |
 | `VERSION()`           | WitDB version             | `VERSION()`                  |
 | `TYPEOF(expr)`        | Type name of expression   | `TYPEOF(Column)`             |
-| `ROWID`               | Internal row identifier   | `SELECT ROWID FROM Table`    |
 | `CHANGES()`           | Rows affected by last DML | `SELECT CHANGES()`           |
 | `LAST_INSERT_ROWID()` | Last auto-increment ID    | `SELECT LAST_INSERT_ROWID()` |
 
@@ -1039,6 +1134,17 @@ WITH RECURSIVE CategoryTree (Id, Name, ParentId, Level) AS (
 SELECT * FROM CategoryTree ORDER BY Level, Name;
 ```
 
+**Where a name holds.** A name holds in the query its `WITH` stands in and in everything inside of it, subqueries
+included, and hides a table or a view of the same name there. A subquery may have a `WITH` of its own, whose names hide
+those around it. The body of a view does not see the names of the query that reads the view. Without `RECURSIVE` a query
+does not see itself, so `WITH Orders AS (SELECT * FROM Orders WHERE Status = 'active')` reads the table.
+
+**Recursive queries.** The definition starts with one or more queries that do not read its name, and goes on with one or
+more that do, all of them after `UNION ALL` or all after `UNION`. They are read step by step, each time with the rows of
+the step before, until a step gives nothing; after `UNION` a row that was there before does not count. The columns are
+called as in the first query, unless a list follows the name. A `LIMIT` of the definition ends the recursion; with an
+`ORDER BY` all rows are made first and sorted. More than 1,000 steps are refused.
+
 ---
 
 ## 7. Window Functions
@@ -1060,6 +1166,14 @@ frame_start / frame_end:
   | n FOLLOWING
   | UNBOUNDED FOLLOWING
 ```
+
+`ROWS` counts rows. `RANGE` counts in the values of the `ORDER BY`: `CURRENT ROW` takes in every row that stands
+level with the current one, and `n PRECEDING` the rows whose value is smaller by no more than `n`. `RANGE` with a
+number needs an `ORDER BY` of one numeric expression.
+
+Without a frame clause the frame is the whole partition, or, with an `ORDER BY`,
+`RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW`. Write `ROWS` for a running total in which rows with the same
+`ORDER BY` value are to have different sums.
 
 ### 7.1 Ranking Functions
 
@@ -1153,6 +1267,9 @@ SAVEPOINT savepoint_name;
 RELEASE SAVEPOINT savepoint_name;
 ROLLBACK TO SAVEPOINT savepoint_name;
 ```
+
+**A statement happens completely or not at all.** One that fails takes back the rows it has written. Inside a
+transaction the statements before it stay, and the transaction stays open: go on, or `ROLLBACK`.
 
 ---
 
@@ -1835,6 +1952,10 @@ INSERT OR REPLACE INTO table_name (columns)
 VALUES (values);
 ```
 
+The new row takes the place of every row it conflicts with, by the primary key or by a `UNIQUE` column. Where it
+carries the same key on, the rows that refer to it stay as they are, which is not so in SQLite; where a key goes, the
+foreign keys do what they do in a `DELETE`.
+
 ### 16.2 INSERT ON CONFLICT
 
 ```sql
@@ -1859,6 +1980,12 @@ WHEN MATCHED THEN
 WHEN NOT MATCHED THEN
     INSERT (columns) VALUES (source.columns);
 ```
+
+`WHEN MATCHED THEN DELETE` deletes the row instead.
+
+What a `MERGE` or a `DO UPDATE` writes is written by the rules of the plain statement: the triggers of that `INSERT`,
+`UPDATE` or `DELETE` fire, the foreign keys that refer to the row are asked, and a changed row gets a new
+`ROWVERSION`.
 
 **Examples:**
 
@@ -1907,6 +2034,22 @@ WHERE condition;
 ---
 
 ## 18. Subquery Operators
+
+A subquery may name the columns of every query around it, and of the row an `UPDATE`, a `DELETE`, a `RETURNING` or a `DO
+UPDATE` is about, by the name of the table or by its alias:
+
+```sql
+UPDATE Customers
+SET Total = (SELECT SUM(o.Amount) FROM Orders o WHERE o.CustomerId = Customers.Id);
+```
+
+A bare name is a column of the subquery first and of the nearest query around it after that, so write the table's name
+wherever both have such a column.
+
+**A statement reads the tables as they were before it.** `UPDATE T SET N = (SELECT MAX(N) FROM T) + 1` gives every row the
+same number, and an `INSERT ... SELECT` does not meet its own rows. What a trigger writes meanwhile is seen by the
+statements of triggers. A `MERGE` reads its source first and then goes row by row: a row it writes may be matched by the
+next row of the source.
 
 ### 18.1 EXISTS
 
@@ -2006,14 +2149,25 @@ ADD COLUMN SubTotal AS (Quantity * UnitPrice);
 | `JSON_VALUE(json, path)`          | Extract scalar value           | `JSON_VALUE(Data, '$.name')`          |
 | `JSON_QUERY(json, path)`          | Extract object/array           | `JSON_QUERY(Data, '$.items')`         |
 | `JSON_EXTRACT(json, path)`        | Extract any value              | `JSON_EXTRACT(Data, '$.id')`          |
-| `JSON_SET(json, path, value)`     | Set value at path              | `JSON_SET(Data, '$.status', 'done')` |
-| `JSON_INSERT(json, path, value)`  | Insert if not exists           |                                       |
-| `JSON_REPLACE(json, path, value)` | Replace if exists              |                                       |
-| `JSON_REMOVE(json, path)`         | Remove at path                 | `JSON_REMOVE(Data, '$.temp')`         |
+| `JSON_SET(json, path, value, ...)` | Set value at path             | `JSON_SET(Data, '$.status', 'done')` |
+| `JSON_INSERT(json, path, value, ...)` | Insert if not exists       |                                       |
+| `JSON_REPLACE(json, path, value, ...)` | Replace if exists         |                                       |
+| `JSON_REMOVE(json, path, ...)`    | Remove at path                 | `JSON_REMOVE(Data, '$.temp')`         |
 | `JSON_TYPE(json)`                 | Get JSON value type            | `JSON_TYPE(Data)` → `'object'`        |
 | `JSON_VALID(str)`                 | Check if valid JSON            | `JSON_VALID('{"a":1}')` → `TRUE`      |
 | `JSON_ARRAY(values...)`           | Create JSON array              | `JSON_ARRAY(1, 2, 3)`                 |
 | `JSON_OBJECT(pairs...)`           | Create JSON object             | `JSON_OBJECT('a', 1, 'b', 2)`         |
+
+**Paths** begin with `$`, the whole document: `$.name`, `$.address.city`, `$.tags[0]`, `$[1][2]`, and `$."a.b"` or
+`$["a.b"]` for a name with a dot in it. Names are compared with their case. `JSON_SET` and `JSON_INSERT` make the
+objects that lead to a new value, and add an element at the end of an array and not further.
+
+**NULL**: a value that is `NULL` is written as the `null` of JSON: `JSON_SET('{"a":1}', '$.a', NULL)` is `{"a":null}`. A document
+or a path that is `NULL` gives `NULL`, and a name that is one is refused by `JSON_OBJECT`.
+
+**A document inside a document**: what `JSON_QUERY`, `JSON_ARRAY`, `JSON_OBJECT` and the functions that change a document
+give back is put into another as JSON, and any other text as a text. That goes for a `JSON` column too: write
+`JSON_OBJECT('doc', JSON_QUERY(Data, '$'))` to have it as JSON.
 
 **Examples:**
 

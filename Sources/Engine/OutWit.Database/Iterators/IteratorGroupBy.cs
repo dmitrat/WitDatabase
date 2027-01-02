@@ -1,13 +1,16 @@
+using System.Text;
+using OutWit.Database.Constants;
 using OutWit.Database.Context;
 using OutWit.Database.Expressions;
 using OutWit.Database.Interfaces;
 using OutWit.Database.Model;
 using OutWit.Database.Parser.Expressions;
+using OutWit.Database.Parser.Analysis;
 using OutWit.Database.Parser.Schema.Clauses;
+using OutWit.Database.Query;
 using OutWit.Database.Sql;
 using OutWit.Database.Types;
 using OutWit.Database.Values;
-using OutWit.Database.Parser.Analysis;
 
 namespace OutWit.Database.Iterators;
 
@@ -22,15 +25,6 @@ namespace OutWit.Database.Iterators;
 /// </remarks>
 public sealed class IteratorGroupBy : IteratorBase
 {
-    #region Constants
-
-    private static readonly HashSet<string> AGGREGATE_FUNCTIONS = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "COUNT", "SUM", "AVG", "MIN", "MAX", "GROUP_CONCAT"
-    };
-
-    #endregion
-
     #region Fields
 
     private readonly IResultIterator m_source;
@@ -40,6 +34,7 @@ public sealed class IteratorGroupBy : IteratorBase
     private readonly ExpressionEvaluator m_evaluator;
     private readonly IReadOnlyList<WitSqlColumnInfo> m_schema;
     private readonly bool m_needsAllRows;
+    private readonly bool m_havingHoldsSubquery;
 
     private Dictionary<GroupKey, AggregateGroup>? m_groups;
     private IEnumerator<KeyValuePair<GroupKey, AggregateGroup>>? m_groupEnumerator;
@@ -70,13 +65,12 @@ public sealed class IteratorGroupBy : IteratorBase
         m_havingClause = havingClause;
         m_evaluator = new ExpressionEvaluator(context);
         m_schema = BuildSchema(selectList, source.Schema);
-        
-        // Only store all rows if HAVING clause exists (needed for aggregate evaluation in HAVING)
+
         // HAVING is not the only thing that needs the group's rows. A select item that CONTAINS an
         // aggregate without BEING one - MAX(Age) BETWEEN 1 AND 200 - is evaluated over the group
-        // rather than from an accumulator, and with this left at "HAVING only" it was computed over
-        // an empty list and quietly returned NULL. A wrong answer, not an error.
+        // rather than from an accumulator.
         m_needsAllRows = havingClause != null || selectList.Any(NeedsGroupRows);
+        m_havingHoldsSubquery = SubqueryReferences.AreIn(havingClause);
     }
 
     #endregion
@@ -92,7 +86,7 @@ public sealed class IteratorGroupBy : IteratorBase
         {
             var item = selectList[i];
             var name = item.Alias ?? GetColumnName(item.Expression, i);
-            var type = InferColumnType(item.Expression, sourceSchema);
+            var type = ExpressionTypes.Of(item.Expression, sourceSchema);
             schema.Add(new WitSqlColumnInfo { Name = name, Type = type });
         }
         return schema;
@@ -105,23 +99,6 @@ public sealed class IteratorGroupBy : IteratorBase
             WitSqlExpressionColumnRef col => col.ColumnName,
             WitSqlExpressionFunctionCall func => func.FunctionName,
             _ => $"column{index}"
-        };
-    }
-
-    private static WitSqlType InferColumnType(
-        WitSqlExpression? expression,
-        IReadOnlyList<WitSqlColumnInfo> sourceSchema)
-    {
-        var funcName = (expression as WitSqlExpressionFunctionCall)?.FunctionName.ToUpperInvariant();
-
-        return funcName switch
-        {
-            "COUNT" => WitSqlType.Integer,
-            "SUM" or "AVG" => WitSqlType.Real,
-
-            // A grouped column, MIN and MAX keep the type of what they are taken from. They all said
-            // "text", and a UNION with a number beside them was refused over it.
-            _ => IteratorProject.InferColumnType(expression, sourceSchema)
         };
     }
 
@@ -174,7 +151,7 @@ public sealed class IteratorGroupBy : IteratorBase
 
     private static bool IsAggregateFunction(WitSqlExpressionFunctionCall func)
     {
-        return AGGREGATE_FUNCTIONS.Contains(func.FunctionName);
+        return SqlFunctions.IsAggregate(func.FunctionName);
     }
 
     private void UpdateAggregate(Accumulator acc, WitSqlExpressionFunctionCall func, WitSqlRow row)
@@ -193,23 +170,17 @@ public sealed class IteratorGroupBy : IteratorBase
             value = WitSqlValue.Null;
         }
 
+        // DISTINCT is of the values, whatever is made of them
+        if (func.IsDistinct && !value.IsNull && !(acc.DistinctValues ??= []).Add(value))
+            return;
+
         var funcName = func.FunctionName.ToUpperInvariant();
 
         switch (funcName)
         {
             case "COUNT":
                 if (!value.IsNull)
-                {
-                    if (func.IsDistinct)
-                    {
-                        acc.DistinctValues ??= [];
-                        acc.DistinctValues.Add(value);
-                    }
-                    else
-                    {
-                        acc.Count++;
-                    }
-                }
+                    acc.Count++;
                 break;
 
             case "SUM":
@@ -237,11 +208,11 @@ public sealed class IteratorGroupBy : IteratorBase
                     acc.Max = value;
                 break;
 
-            case "GROUP_CONCAT":
+            case "GROUP_CONCAT" or "STRING_AGG":
                 if (!value.IsNull)
                 {
-                    acc.Values ??= [];
-                    acc.Values.Add(value.AsString());
+                    var separator = acc.Text is null ? string.Empty : m_evaluator.SeparatorBefore(func, row);
+                    (acc.Text ??= new StringBuilder()).Append(separator).Append(value.AsString());
                 }
                 break;
         }
@@ -264,17 +235,15 @@ public sealed class IteratorGroupBy : IteratorBase
 
         return funcName switch
         {
-            "COUNT" => func.IsDistinct && acc.DistinctValues != null
-                ? WitSqlValue.FromInt(acc.DistinctValues.Count)
-                : WitSqlValue.FromInt(acc.Count),
+            "COUNT" => WitSqlValue.FromInt(acc.Count),
             "SUM" => acc.Sum ?? WitSqlValue.Null,
             "AVG" => acc.Count > 0 && acc.Sum != null
                 ? acc.Sum.Value.Divide(WitSqlValue.FromInt(acc.Count))
                 : WitSqlValue.Null,
             "MIN" => acc.Min ?? WitSqlValue.Null,
             "MAX" => acc.Max ?? WitSqlValue.Null,
-            "GROUP_CONCAT" => acc.Values != null
-                ? WitSqlValue.FromText(string.Join(",", acc.Values))
+            "GROUP_CONCAT" or "STRING_AGG" => acc.Text != null
+                ? WitSqlValue.FromText(acc.Text.ToString())
                 : WitSqlValue.Null,
             _ => WitSqlValue.Null
         };
@@ -294,13 +263,13 @@ public sealed class IteratorGroupBy : IteratorBase
             {
                 values[i] = GetAggregateResult(group.Accumulators[i], func);
             }
-            else if (item.Expression != null && group.FirstRow.HasValue)
+            else if (item.Expression != null)
             {
                 // EvaluateAggregate, not Evaluate: the select item may CONTAIN an aggregate without
                 // being one - MAX(Age) BETWEEN 1 AND 200, IIF(COUNT(*) > 1, …), CAST(SUM(x) AS INT).
                 // The plain evaluator refuses aggregates, so those threw "Function not supported".
                 // It falls back to plain evaluation when there is no aggregate in the expression.
-                values[i] = m_evaluator.EvaluateAggregate(item.Expression, group.AllRows, group.FirstRow.Value);
+                values[i] = m_evaluator.EvaluateAggregate(item.Expression, group.AllRows, SourceRowOf(group));
             }
             else
             {
@@ -316,9 +285,32 @@ public sealed class IteratorGroupBy : IteratorBase
         if (m_havingClause == null)
             return true;
 
-        var result = m_evaluator.EvaluateAggregate(m_havingClause, group.AllRows, resultRow);
+        // A subquery names the keys of the group as the tables do, x.Kind, and the result has them bare.
+        var row = m_havingHoldsSubquery ? Combine(resultRow, SourceRowOf(group)) : resultRow;
+
+        var result = m_evaluator.EvaluateAggregate(m_havingClause, group.AllRows, row);
         return !result.IsNull && result.AsBool();
     }
+
+    /// <summary>
+    /// A row of the group, for what is the same in all of them. The one group of a query without
+    /// <c>GROUP BY</c> may have none, and every column is NULL then: <c>COALESCE(SUM(N), 0)</c> over an empty
+    /// table is 0. In 15.1.0 and before nothing was evaluated there, and the answer was NULL.
+    /// </summary>
+    private WitSqlRow SourceRowOf(AggregateGroup group)
+    {
+        if (group.FirstRow.HasValue)
+            return group.FirstRow.Value;
+
+        var names = m_source.Schema
+            .SelectMany(column => column.TableName is null ? [column.Name] : new[] { $"{column.TableName}.{column.Name}", column.Name })
+            .ToArray();
+
+        return new WitSqlRow(Enumerable.Repeat(WitSqlValue.Null, names.Length).ToArray(), names);
+    }
+
+    private static WitSqlRow Combine(WitSqlRow first, WitSqlRow second) =>
+        new([.. first.Values, .. second.Values], [.. first.ColumnNames, .. second.ColumnNames]);
 
     /// <summary>
     /// Estimates the initial capacity for the groups dictionary (P1.6 optimization).
@@ -326,21 +318,17 @@ public sealed class IteratorGroupBy : IteratorBase
     /// </summary>
     private int EstimateDictionaryCapacity()
     {
-        // No GROUP BY means single group
         if (m_groupByExpressions == null || m_groupByExpressions.Count == 0)
             return 1;
 
-        // Get estimated row count from source
         long estimatedRows = m_source.EstimatedRowCount;
         
         if (estimatedRows <= 0)
             return 16; // Default initial capacity
         
         // Heuristic: estimate ~10% of rows will be unique groups
-        // This is a reasonable assumption for most GROUP BY queries
         int estimatedGroups = (int)Math.Min(estimatedRows / 10 + 1, 10000);
         
-        // Ensure minimum capacity of 16 and maximum of 10000
         return Math.Clamp(estimatedGroups, 16, 10000);
     }
 
@@ -357,8 +345,7 @@ public sealed class IteratorGroupBy : IteratorBase
         // P1.6 optimization: Pre-allocate dictionary capacity based on estimated row count
         // Estimate ~10% of rows will be unique groups (common heuristic)
         // Cap at reasonable size to avoid over-allocation for small tables
-        int estimatedCapacity = EstimateDictionaryCapacity();
-        m_groups = new Dictionary<GroupKey, AggregateGroup>(estimatedCapacity);
+        m_groups = new Dictionary<GroupKey, AggregateGroup>(EstimateDictionaryCapacity());
 
         // Process all input rows
         while (m_source.MoveNext())

@@ -29,9 +29,19 @@ public sealed class ContextExecution
     public CancellationToken CancellationToken { get; init; }
 
     /// <summary>
-    /// Gets or sets the current row for correlated subqueries.
+    /// Gets or sets the rows around the subquery that is being evaluated, the nearest first.
+    /// Null outside of a subquery.
     /// </summary>
-    public WitSqlRow? OuterRow { get; set; }
+    public ContextOuterRow? Outer { get; set; }
+
+    /// <summary>
+    /// Gets or sets the nearest of the rows around a subquery. Setting it forgets the ones behind it.
+    /// </summary>
+    public WitSqlRow? OuterRow
+    {
+        get => Outer?.Row;
+        set => Outer = value is { } row ? new ContextOuterRow(row, parent: null) : null;
+    }
 
     /// <summary>
     /// Gets the per-row state dictionary for expression evaluation.
@@ -61,21 +71,13 @@ public sealed class ContextExecution
     public WitIsolationLevel? PendingIsolationLevel { get; set; }
 
     /// <summary>
-    /// Gets the CTE (Common Table Expression) definitions for the current query.
-    /// Maps CTE name to its definition (including column names and query).
+    /// Gets or sets the queries of the <c>WITH</c> clauses that hold where execution stands, the nearest
+    /// clause first. Null where there are none.
     /// </summary>
-    public Dictionary<string, ClauseCteDefinition> CteDefinitions { get; } =
-        new(StringComparer.OrdinalIgnoreCase);
+    internal ContextCteScope? Ctes { get; set; }
 
     /// <summary>
-    /// Gets the cache for CTE results.
-    /// When a CTE is executed, its results are cached here for reuse.
-    /// Maps CTE name to cached rows and schema.
-    /// </summary>
-    public Dictionary<string, CteCacheEntry> CteCache { get; } =
-        new(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>
+    /// Gets or sets the EXCLUDED pseudo-row    /// <summary>
     /// Gets or sets the EXCLUDED pseudo-row for ON CONFLICT DO UPDATE.
     /// Contains the values that would have been inserted if there was no conflict.
     /// </summary>

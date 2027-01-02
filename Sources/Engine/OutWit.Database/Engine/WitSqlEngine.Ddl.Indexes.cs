@@ -31,7 +31,12 @@ public sealed partial class WitSqlEngine
         // This enables index lookups via m_database.GetIndex()
         if (m_database.SupportsIndexes)
         {
+            // One that the catalogue does not know was left by an earlier version, which did not take
+            // the index of a rolled-back CREATE back, and its entries are of rows that never were.
+            m_database.DropIndex(index.Name);
+
             m_database.CreateIndex(index.Name, index.IsUnique);
+            NoteIndexReplaced(index.Name);
             
             // Build index from existing data in the table
             BuildIndexFromExistingData(index);
@@ -220,6 +225,7 @@ public sealed partial class WitSqlEngine
         if (m_database.SupportsIndexes)
         {
             m_database.DropIndex(indexName);
+            NoteIndexReplaced(indexName);
         }
         
         // Invalidate query plan cache (index was used in optimal plans)

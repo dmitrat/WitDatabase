@@ -58,6 +58,8 @@ public sealed partial class StatementExecutor
                 namedConstraints);
         }
 
+        ForbidNullInPrimaryKey(createTable, columns);
+
         var metadata = new DefinitionTable
         {
             Name = createTable.TableName,
@@ -68,6 +70,8 @@ public sealed partial class StatementExecutor
             ForeignKeys = tableForeignKeys.Count > 0 ? tableForeignKeys : null,
             NamedConstraints = namedConstraints.Count > 0 ? namedConstraints : null
         };
+
+        CheckNewTable(metadata);
 
         m_context.Database.CreateTable(metadata);
 
@@ -233,6 +237,34 @@ public sealed partial class StatementExecutor
         return col;
     }
 
+    /// <summary>
+    /// Makes every column of the primary key NOT NULL, whether or not the statement says so.
+    /// </summary>
+    /// <remarks>
+    /// In 15.1.0 and before a key took NULL, and took it many times over, as no two of them are equal. A
+    /// table made then keeps what its definition says; <c>ALTER COLUMN … SET NOT NULL</c> brings it
+    /// under the rule.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">Thrown when a key column is declared NULL.</exception>
+    private static void ForbidNullInPrimaryKey(WitSqlStatementCreateTable createTable, List<DefinitionColumn> columns)
+    {
+        foreach (var column in columns.Where(column => column.IsPrimaryKey && !column.IsComputed))
+        {
+            var declaredNull = createTable.Columns
+                .First(declared => declared.Name.Equals(column.Name, StringComparison.OrdinalIgnoreCase))
+                .Constraints?.Any(constraint => constraint is ColumnConstraintNotNull { IsNotNull: false });
+
+            if (declaredNull == true)
+            {
+                throw new InvalidOperationException(
+                    $"Column '{column.Name}' of table '{createTable.TableName}' is declared NULL and is "
+                    + "part of the primary key. A primary key holds no NULL.");
+            }
+
+            column.Nullable = false;
+        }
+    }
+
     private static void ProcessTableConstraints(
         IReadOnlyList<TableConstraint> constraints,
         List<DefinitionColumn> columns,
@@ -243,6 +275,11 @@ public sealed partial class StatementExecutor
         List<IReadOnlyList<string>> tableUniqueConstraints,
         List<DefinitionNamedConstraint> namedConstraints)
     {
+        // Columns that say UNIQUE themselves. A named UNIQUE over the same column may be dropped, and
+        // then this one has to be found again.
+        var uniqueByThemselves = columns.Where(column => column.IsUnique).Select(column => column.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         foreach (var constraint in constraints)
         {
             // A constraint declared with a name keeps it. Recorded alongside the enforcement structures
@@ -275,6 +312,9 @@ public sealed partial class StatementExecutor
                     // Only mark as column-level unique if single column
                     if (uc.Columns.Count == 1)
                     {
+                        if (!string.IsNullOrEmpty(uc.Name) && uniqueByThemselves.Remove(uc.Columns[0]))
+                            tableUniqueConstraints.Add(uc.Columns.ToList());
+
                         var ucCol = columns.FirstOrDefault(c => 
                             c.Name.Equals(uc.Columns[0], StringComparison.OrdinalIgnoreCase));
                         if (ucCol != null)
@@ -411,6 +451,9 @@ public sealed partial class StatementExecutor
 
     private void ExecuteAlterColumn(string tableName, AlterActionAlterColumn action)
     {
+        if (m_context.Database.GetTable(tableName) is { } table)
+            RequireColumn(table, action.ColumnName);
+
         // Handle TYPE change
         if (action.NewType != null)
         {
@@ -503,7 +546,15 @@ public sealed partial class StatementExecutor
                 "Adding PRIMARY KEY constraint to existing table is not supported");
         }
 
-        m_context.Database.AddConstraint(tableName, BuildNamedConstraint(constraint, constraintName));
+        var definition = BuildNamedConstraint(constraint, constraintName);
+
+        if (m_context.Database.GetTable(tableName) is { } table)
+        {
+            foreach (var columnName in definition.Columns ?? [])
+                RequireColumn(table, columnName);
+        }
+
+        m_context.Database.AddConstraint(tableName, definition);
     }
 
     #endregion

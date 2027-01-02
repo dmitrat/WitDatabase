@@ -88,5 +88,17 @@ public abstract class WitSqlEngineTestsBase
         return new WitSqlRow(values, names);
     }
 
+    /// <summary>
+    /// What a query answers, as one line: the values of a row with commas between them, a dash for a
+    /// NULL, and a blank between the rows.
+    /// </summary>
+    /// <param name="sql">The query.</param>
+    /// <returns>The line; empty where there is no row.</returns>
+    protected string Rows(string sql)
+    {
+        return string.Join(" ", m_engine.Query(sql)
+            .Select(row => string.Join(",", row.Values.Select(value => value.IsNull ? "-" : value.AsString()))));
+    }
+
     #endregion
 }

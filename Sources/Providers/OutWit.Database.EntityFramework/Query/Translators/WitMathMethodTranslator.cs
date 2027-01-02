@@ -162,8 +162,10 @@ public sealed class WitMathMethodTranslator : IMethodCallTranslator
 
         if (method == MATH_LOG_BASE)
         {
-            // LOG(base, value) in some SQL dialects, or LOG(value) / LOG(base)
-            return CreateFunction("LOG", arguments, typeof(double));
+            // .NET takes the base second, LOG takes it first, and in 15.1.0 and before LOG read only one
+            return m_sqlExpressionFactory.Divide(
+                CreateFunction("LN", [arguments[0]], typeof(double)),
+                CreateFunction("LN", [arguments[1]], typeof(double)));
         }
 
         if (method == MATH_LOG10)
@@ -213,12 +215,13 @@ public sealed class WitMathMethodTranslator : IMethodCallTranslator
 
         if (MAX_METHODS.Contains(method))
         {
-            return CreateFunction("MAX", arguments, method.ReturnType);
+            // Not MAX, which is the aggregate: with it the query had one row
+            return CreateFunction("GREATEST", arguments, method.ReturnType);
         }
 
         if (MIN_METHODS.Contains(method))
         {
-            return CreateFunction("MIN", arguments, method.ReturnType);
+            return CreateFunction("LEAST", arguments, method.ReturnType);
         }
 
         if (SIGN_METHODS.Contains(method))

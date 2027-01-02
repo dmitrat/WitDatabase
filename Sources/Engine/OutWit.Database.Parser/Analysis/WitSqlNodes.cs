@@ -48,6 +48,15 @@ public static class WitSqlNodes
             yield return descendant;
     }
 
+    /// <summary>
+    /// The statements that stand in <paramref name="root"/>: the nearest ones, and not what stands in
+    /// those in their turn. This is the other side of the boundary <see cref="SelfAndDescendants"/> keeps.
+    /// </summary>
+    public static IEnumerable<WitSqlStatement> NestedStatements(ModelBase? root)
+    {
+        return root is null ? [] : Statements(root, 0);
+    }
+
     #endregion
 
     #region Walking
@@ -57,22 +66,35 @@ public static class WitSqlNodes
         if (depth > MAX_DEPTH)
             yield break;
 
-        foreach (var property in PropertiesOf(node.GetType()))
+        foreach (var child in PropertiesOf(node.GetType()).SelectMany(property => Flatten(property.GetValue(node))))
         {
-            var value = property.GetValue(node);
+            // A nested statement is a query of its own; what it contains is its business.
+            if (child is WitSqlStatement)
+                continue;
 
-            foreach (var child in Flatten(value))
+            if (child is WitSqlNode witNode)
+                yield return witNode;
+
+            foreach (var deeper in Children(child, depth + 1))
+                yield return deeper;
+        }
+    }
+
+    private static IEnumerable<WitSqlStatement> Statements(ModelBase node, int depth)
+    {
+        if (depth > MAX_DEPTH)
+            yield break;
+
+        foreach (var child in PropertiesOf(node.GetType()).SelectMany(property => Flatten(property.GetValue(node))))
+        {
+            if (child is WitSqlStatement statement)
             {
-                // A nested statement is a query of its own; what it contains is its business.
-                if (child is WitSqlStatement)
-                    continue;
-
-                if (child is WitSqlNode witNode)
-                    yield return witNode;
-
-                foreach (var deeper in Children(child, depth + 1))
-                    yield return deeper;
+                yield return statement;
+                continue;
             }
+
+            foreach (var deeper in Statements(child, depth + 1))
+                yield return deeper;
         }
     }
 

@@ -84,28 +84,22 @@ public sealed partial class ExpressionEvaluator
             if (row.TryGetValue(fullName, out var value))
                 return value;
             
-            // For correlated subqueries, also check the outer row with qualified name
-            if (m_context.OuterRow != null && m_context.OuterRow.Value.TryGetValue(fullName, out var outerValue))
-                return outerValue;
+            // For correlated subqueries, also check the rows around it with qualified name
+            for (var outer = m_context.Outer; outer != null; outer = outer.Parent)
+            {
+                if (outer.Row.TryGetValue(fullName, out var outerValue))
+                    return outerValue;
+            }
         }
 
         // Try to get by simple column name from current row
         if (row.TryGetValue(col.ColumnName, out var simpleValue))
             return simpleValue;
 
-        // For correlated subqueries, check the outer row
-        if (m_context.OuterRow != null)
+        // For correlated subqueries, try the simple name in the rows around it, the nearest first
+        for (var outer = m_context.Outer; outer != null; outer = outer.Parent)
         {
-            // Try with table alias if specified
-            if (col.TableName != null)
-            {
-                var fullName = $"{col.TableName}.{col.ColumnName}";
-                if (m_context.OuterRow.Value.TryGetValue(fullName, out var outerQualified))
-                    return outerQualified;
-            }
-            
-            // Try simple column name from outer row
-            if (m_context.OuterRow.Value.TryGetValue(col.ColumnName, out var outerSimple))
+            if (outer.Row.TryGetValue(col.ColumnName, out var outerSimple))
                 return outerSimple;
         }
 
@@ -191,12 +185,13 @@ public sealed partial class ExpressionEvaluator
 
         var right = Evaluate(bin.Right, row);
 
-        // Comparing anything with NULL yields UNKNOWN, not a true/false answer. The comparison
+        // Anything with NULL yields NULL. Comparing with it is UNKNOWN, not a true/false answer: the comparison
         // operators on WitSqlValue impose a total order that puts NULL somewhere definite - which is
         // what ORDER BY needs - so the guard belongs here rather than in CompareTo. Without it
         // `NULL < 5`, `NULL <> 5` and even `NULL = NULL` were TRUE, and rows with a NULL column
         // leaked through ordinary WHERE filters.
-        if ((left.IsNull || right.IsNull) && IsComparison(bin.Operator))
+        // And a NULL is read as the number 0, so `NULL & 1` was 0 and `NULL | 1` was 1.
+        if (left.IsNull || right.IsNull)
             return WitSqlValue.Null;
 
         return bin.Operator switch
@@ -223,19 +218,6 @@ public sealed partial class ExpressionEvaluator
         };
     }
 
-    /// <summary>
-    /// Whether an operator is a comparison, and therefore yields UNKNOWN when either side is NULL.
-    /// </summary>
-    private static bool IsComparison(BinaryOperatorType op)
-    {
-        return op is BinaryOperatorType.Equal
-            or BinaryOperatorType.NotEqual
-            or BinaryOperatorType.LessThan
-            or BinaryOperatorType.LessOrEqual
-            or BinaryOperatorType.GreaterThan
-            or BinaryOperatorType.GreaterOrEqual;
-    }
-
     #endregion
 
     #region Unary Operators
@@ -249,6 +231,7 @@ public sealed partial class ExpressionEvaluator
             UnaryOperatorType.Negate => operand.Negate(),
             UnaryOperatorType.Plus => operand,
             UnaryOperatorType.Not => WitSqlValue.Not(operand),
+            UnaryOperatorType.BitwiseNot when operand.IsNull => WitSqlValue.Null,
             UnaryOperatorType.BitwiseNot => WitSqlValue.FromInt(~operand.AsInt64()),
             _ => throw new NotSupportedException($"Unary operator not supported: {unary.Operator}")
         };

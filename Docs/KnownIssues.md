@@ -1704,7 +1704,8 @@ asynchronous path for its writes; indexes need an asynchronous interface.
 
 ## 29. A recursive `WITH` takes two arms and ignores its own `LIMIT`
 
-> **OPEN.** Measured 2027-01-01.
+> **FIXED after 15.1.0.** Every query of the definition is read, and its `ORDER BY`, `LIMIT` and `OFFSET`; see
+> `WitSqlEngineCteScopeTests`. What follows is how it was. Measured 2027-01-01.
 
 ```sql
 WITH RECURSIVE C(N) AS (SELECT 1 UNION ALL SELECT N + 1 FROM C WHERE N < 4 LIMIT 2)
@@ -1723,6 +1724,116 @@ definition are not read at all.
 
 Write the limit into the query that reads from it, and the starting rows as one `VALUES`:
 `WITH RECURSIVE C(N) AS (VALUES (1), (10) UNION ALL SELECT N + 1 FROM C WHERE N < 3)`.
+
+---
+
+## Found while asking with and without an index, 2027-01-02
+
+---
+
+## 30. Another session sees index entries that are not committed
+
+> **OPEN.** Read in the code 2027-01-02, not measured with two sessions.
+
+The secondary indexes are stores of their own and have no versions. A session writes an entry the moment it
+writes the row, and a rollback takes it back. Until then a second session that looks through the index finds
+what the index says now:
+
+- a row whose value the first session has changed or deleted is not found by its old value, although the change
+  is not committed;
+- a unique value the first session has given up can be taken by the second. If the first one rolls back, both
+  rows have it.
+
+A scan is right in every case, because it reads the rows, and they have versions.
+
+---
+
+## 31. Text with characters above U+FFFF sorts differently in an index
+
+> **OPEN.** Measured 2027-01-02.
+
+An index keeps text as UTF-8, where an emoji (U+1F600) comes after every character up to U+FFFF. A comparison
+without an index is made in UTF-16, where it comes before U+E000 to U+FFFF. A range with one of the two kinds as
+its bound and the other among the rows can therefore answer differently with an index. Equality is not
+affected, and neither is text without such characters.
+
+---
+
+## 32. A prepared statement outside a transaction is neither whole nor committed
+
+> **OPEN.** Measured 2027-01-02.
+
+A statement is carried out whole or not at all, inside a transaction and outside of one. The exception is a
+prepared statement (`engine.Prepare`, `BulkInsert`, and a command on which `Prepare()` was called) **outside** a
+transaction: it goes past the place that makes a statement whole. The rows before the one that failed stay, and
+what it wrote is not committed by itself: it reaches the file with the next commit or when the database is closed.
+
+Begin a transaction around prepared statements. It is faster as well, because the file is written once.
+
+---
+
+## 33. A column with the name of a table that is not there is taken by its bare name
+
+> **OPEN.** Measured 2027-01-02.
+
+```sql
+SELECT Id FROM P WHERE y.Id = 1;                                        -- runs as P.Id = 1
+SELECT Id FROM P AS x WHERE EXISTS (SELECT 1 FROM C WHERE C.P = y.P);   -- true for every row of P
+```
+
+No table or alias is called `y`. PostgreSQL and SQLite refuse both. Here the name before the dot is looked for in
+the row and in every row around it, and when nobody has it, the column is looked for without it. In a subquery the
+nearest column of that name is the subquery's own, so a misspelled alias makes the condition true for every row. A
+column that is not there at all is refused.
+
+---
+
+## 34. An aggregate over a column of the query around it is worked out in the subquery
+
+> **OPEN.** Measured 2027-01-02.
+
+`SELECT (SELECT SUM(T.N) FROM T AS y) FROM T`: the standard, and SQLite with it, gives `SUM(T.N)` to the OUTER query,
+because nothing in it is the subquery's own. Here it is added up in the subquery, once for each of its rows. An
+aggregate with a column of the subquery in it is not affected.
+
+---
+
+## 35. The type of a column made by a subquery or a parameter is said to be text
+
+> **OPEN.** Measured 2027-01-02.
+
+The type of a result column is worked out from the query before a row is read. For a subquery and for a parameter it
+says "text", whatever the value is. The value itself is right. Two things follow: `GetFieldType` answers `string`, so a
+`DataTable` filled from the reader holds text; and a set operation with a number on the other side is refused:
+
+```sql
+SELECT Id FROM T UNION ALL SELECT (SELECT MAX(N) FROM T);   -- "UNION column type mismatch at position 1"
+```
+
+Write the type: `CAST((SELECT MAX(N) FROM T) AS BIGINT)`. A call of a user-defined function is said to be text too.
+
+---
+
+## 36. The planner uses a primary key only for `WHERE Id = value`
+
+> **OPEN.** Measured 2027-01-02. The answers are right; it is a question of speed.
+
+A `SELECT`, an `UPDATE` or a `DELETE` whose whole condition is `Id = value` or `Id IN (...)` finds its rows by the key. Everything else
+about the key reads the table from its first row to its last: `Id = 5 AND V > 0`, `Id BETWEEN 5 AND 9`, `COUNT(*) ... WHERE Id =
+5`, a join on the key, and any condition on a key of several columns. `EXPLAIN` shows it as a table scan. In the same way an
+index over several columns is not used by a condition on the first of them alone with `=`.
+
+An index by the side is used: `CREATE UNIQUE INDEX IX_T_Id ON T (Id)`.
+
+---
+
+## 37. A subquery is worked out anew for every row, also when it does not depend on it
+
+> **OPEN.** Measured 2027-01-02. The answers are right; it is a question of speed.
+
+`SELECT Id FROM T WHERE N IN (SELECT N FROM S)` and `SELECT Id, (SELECT MAX(N) FROM T) FROM T` read the table of the subquery once
+for every row. A thousand rows beside a thousand take a third of a second, and one such subquery inside another multiplies
+it. Ask for the value once and give it as a parameter, or join: `FROM T JOIN (SELECT DISTINCT N FROM S) AS s ON s.N = T.N`.
 
 ---
 

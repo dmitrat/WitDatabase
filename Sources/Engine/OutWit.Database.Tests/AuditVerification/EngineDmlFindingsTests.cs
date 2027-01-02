@@ -130,13 +130,6 @@ public sealed class EngineDmlFindingsTests : WitSqlEngineTestsBase
     #region UPDATE of an autoincrement primary key
 
     [Test]
-    [Ignore("CONFIRMED 2026-07-27, though the audit states it imprecisely. The row is not " +
-            "'unreachable by PK' - it is reachable by the WRONG key. After UPDATE T SET Id = 100 " +
-            "WHERE Id = 1: SELECT Id returns 100, WHERE Id = 100 returns nothing, and WHERE Id = 1 " +
-            "returns one row that projects Id = 100. The stored column is updated while the key " +
-            "index keeps the old rowid, so a query on a value the table no longer contains yields " +
-            "a row that contradicts its own predicate. engine-dml, " +
-            "Statements/StatementExecutor.Update.cs:891")]
     public void RowStaysReachableAfterItsAutoincrementKeyIsUpdatedTest()
     {
         m_engine.Execute("CREATE TABLE T (Id BIGINT PRIMARY KEY AUTOINCREMENT, Name VARCHAR(20))");

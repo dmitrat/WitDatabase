@@ -78,7 +78,7 @@ public sealed class QueryPlanCache
     {
         m_maxSize = maxSize;
         m_ttl = ttl;
-        m_cache = new ConcurrentDictionary<string, QueryPlanCacheEntry>(StringComparer.OrdinalIgnoreCase);
+        m_cache = new ConcurrentDictionary<string, QueryPlanCacheEntry>(StringComparer.Ordinal);
     }
 
     #endregion
@@ -124,7 +124,7 @@ public sealed class QueryPlanCache
     /// <returns>True if found, false otherwise.</returns>
     public bool TryGet(string sql, out QueryPlanCacheEntry? entry)
     {
-        var key = NormalizeSql(sql);
+        var key = QueryPlanCacheKey.Create(sql);
 
         if (m_cache.TryGetValue(key, out entry))
         {
@@ -157,7 +157,7 @@ public sealed class QueryPlanCache
     /// <param name="statement">The parsed statement.</param>
     public void Add(string sql, WitSqlStatement statement)
     {
-        var key = NormalizeSql(sql);
+        var key = QueryPlanCacheKey.Create(sql);
 
         // Check if we need to evict entries
         if (m_cache.Count >= m_maxSize)
@@ -219,18 +219,6 @@ public sealed class QueryPlanCache
     #region Private Methods
 
     /// <summary>
-    /// Normalizes SQL for cache key generation.
-    /// Trims whitespace and normalizes spacing.
-    /// </summary>
-    private static string NormalizeSql(string sql)
-    {
-        // Simple normalization: trim and collapse multiple spaces
-        // More sophisticated normalization could canonicalize parameter names,
-        // but this is sufficient for most cases
-        return string.Join(' ', sql.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-    }
-
-    /// <summary>
     /// Evicts old entries when cache is full.
     /// Uses a combination of LRU and hit count.
     /// </summary>
@@ -242,11 +230,12 @@ public sealed class QueryPlanCache
             if (m_cache.Count < m_maxSize)
                 return;
 
-            // Evict 20% of entries - prefer entries that are old AND rarely used
+            // Evict 20% of entries - prefer entries that are old AND rarely used. At least one, or a
+            // cache of fewer than five entries would evict nothing and grow past its limit.
             var entriesToEvict = m_cache
                 .OrderBy(e => e.Value.HitCount)
                 .ThenBy(e => e.Value.LastAccess)
-                .Take(m_maxSize / 5)
+                .Take(Math.Max(1, m_maxSize / 5))
                 .Select(e => e.Key)
                 .ToList();
 

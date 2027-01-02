@@ -46,6 +46,7 @@ public sealed partial class StatementExecutor
             var element = createIndex.Elements[i];
             if (element.ColumnName != null)
             {
+                RequireColumn(table, element.ColumnName);
                 columns.Add(element.ColumnName);
                 expressions.Add(element.Expression);
             }
@@ -58,6 +59,9 @@ public sealed partial class StatementExecutor
 
             RefuseNonDeterministicKey(createIndex.IndexName, element.Expression);
         }
+
+        foreach (var includedColumn in createIndex.IncludeColumns ?? [])
+            RequireColumn(table, includedColumn);
 
         var metadata = new DefinitionIndex
         {

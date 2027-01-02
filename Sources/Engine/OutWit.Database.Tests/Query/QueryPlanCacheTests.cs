@@ -110,6 +110,48 @@ public sealed class QueryPlanCacheTests
     }
 
     [Test]
+    public void StatementsThatDifferInALiteralAreTwoStatementsTest()
+    {
+        m_engine.Execute("INSERT INTO Users (Name, Email) VALUES ('carol', 'a  b')");
+        m_engine.Execute("INSERT INTO Users (Name, Email) VALUES ('CAROL', 'a b')");
+
+        var rows = m_engine.Query("SELECT Name, Email FROM Users WHERE Id > 2 ORDER BY Id");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(rows.Select(row => row["Name"].AsString()), Is.EqualTo(new[] { "carol", "CAROL" }));
+            Assert.That(rows.Select(row => row["Email"].AsString()), Is.EqualTo(new[] { "a  b", "a b" }));
+        });
+    }
+
+    [Test]
+    public void ADeleteDoesNotRepeatTheOneBeforeItTest()
+    {
+        m_engine.Execute("INSERT INTO Users (Name) VALUES ('ALICE')");
+
+        m_engine.Execute("DELETE FROM Users WHERE Name = 'Alice'");
+        m_engine.Execute("DELETE FROM Users WHERE Name = 'ALICE'");
+
+        Assert.That(m_engine.Query("SELECT Name FROM Users").Select(row => row[0].AsString()), Is.EqualTo(new[] { "Bob" }));
+    }
+
+    [TestCase(1)]
+    [TestCase(4)]
+    public void ACacheOfAnySizeTakesTheNextStatementTest(int size)
+    {
+        var cache = new QueryPlanCache(size, TimeSpan.FromMinutes(1));
+
+        foreach (var number in Enumerable.Range(0, 10))
+            cache.Add($"SELECT {number}", OutWit.Database.Parser.WitSql.Parse($"SELECT {number}")[0]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(cache.Count, Is.LessThanOrEqualTo(size));
+            Assert.That(cache.TryGet("SELECT 9", out _), Is.True);
+        });
+    }
+
+    [Test]
     public void ParameterizedQueryCacheTest()
     {
         var cache = m_engine.PlanCache;

@@ -1,5 +1,4 @@
 using OutWit.Database.Parser.Expressions;
-using OutWit.Database.Parser.Schema.Specs;
 using OutWit.Database.Values;
 
 namespace OutWit.Database.Iterators;
@@ -16,28 +15,28 @@ public sealed partial class IteratorWindow
         string funcName,
         WitSqlExpressionFunctionCall func,
         List<int> sortedIndices,
-        SpecFrame? frame)
+        (int Start, int End)[] frames)
     {
         switch (funcName)
         {
             case "FIRST_VALUE":
-                EvaluateFirstValue(selectIndex, func, sortedIndices, frame);
+                EvaluateFirstValue(selectIndex, func, sortedIndices, frames);
                 break;
 
             case "LAST_VALUE":
-                EvaluateLastValue(selectIndex, func, sortedIndices, frame);
+                EvaluateLastValue(selectIndex, func, sortedIndices, frames);
                 break;
 
             case "NTH_VALUE":
-                EvaluateNthValue(selectIndex, func, sortedIndices, frame);
+                EvaluateNthValue(selectIndex, func, sortedIndices, frames);
                 break;
 
             case "LAG":
-                EvaluateLag(selectIndex, func, sortedIndices);
+                EvaluateShifted(selectIndex, func, sortedIndices, direction: -1);
                 break;
 
             case "LEAD":
-                EvaluateLead(selectIndex, func, sortedIndices);
+                EvaluateShifted(selectIndex, func, sortedIndices, direction: 1);
                 break;
         }
     }
@@ -46,14 +45,14 @@ public sealed partial class IteratorWindow
         int selectIndex,
         WitSqlExpressionFunctionCall func,
         List<int> sortedIndices,
-        SpecFrame? frame)
+        (int Start, int End)[] frames)
     {
         if (sortedIndices.Count == 0 || func.Arguments == null || func.Arguments.Count == 0)
             return;
 
         for (int i = 0; i < sortedIndices.Count; i++)
         {
-            var (start, end) = GetFrameBounds(i, sortedIndices.Count, frame);
+            var (start, end) = frames[i];
             
             if (start > end)
             {
@@ -72,14 +71,14 @@ public sealed partial class IteratorWindow
         int selectIndex,
         WitSqlExpressionFunctionCall func,
         List<int> sortedIndices,
-        SpecFrame? frame)
+        (int Start, int End)[] frames)
     {
         if (sortedIndices.Count == 0 || func.Arguments == null || func.Arguments.Count == 0)
             return;
 
         for (int i = 0; i < sortedIndices.Count; i++)
         {
-            var (start, end) = GetFrameBounds(i, sortedIndices.Count, frame);
+            var (start, end) = frames[i];
             
             if (start > end)
             {
@@ -98,7 +97,7 @@ public sealed partial class IteratorWindow
         int selectIndex,
         WitSqlExpressionFunctionCall func,
         List<int> sortedIndices,
-        SpecFrame? frame)
+        (int Start, int End)[] frames)
     {
         if (sortedIndices.Count == 0 || func.Arguments == null || func.Arguments.Count < 2)
             return;
@@ -109,7 +108,7 @@ public sealed partial class IteratorWindow
 
         for (int i = 0; i < sortedIndices.Count; i++)
         {
-            var (start, end) = GetFrameBounds(i, sortedIndices.Count, frame);
+            var (start, end) = frames[i];
             
             if (start > end)
             {
@@ -131,76 +130,60 @@ public sealed partial class IteratorWindow
         }
     }
 
-    private void EvaluateLag(
+    /// <summary>
+    /// LAG and LEAD: the value of the row that stands a number of rows before or after.
+    /// </summary>
+    /// <remarks>
+    /// The number and the value for a row that is not there are expressions over the current row. Both
+    /// were read from the first row of the partition until 15.1.0, and a negative number, which looks
+    /// the other way, ran past the end of the partition.
+    /// </remarks>
+    private void EvaluateShifted(
         int selectIndex,
         WitSqlExpressionFunctionCall func,
-        List<int> sortedIndices)
+        List<int> sortedIndices,
+        int direction)
     {
         if (sortedIndices.Count == 0 || func.Arguments == null || func.Arguments.Count == 0)
             return;
 
-        // Get offset (default 1) and default value
-        int offset = func.Arguments.Count > 1
-            ? (int)m_evaluator.Evaluate(func.Arguments[1],
-                m_windowedRows![sortedIndices[0]].SourceRow).AsInt64()
-            : 1;
-
-        WitSqlValue defaultValue = func.Arguments.Count > 2
-            ? m_evaluator.Evaluate(func.Arguments[2],
-                m_windowedRows![sortedIndices[0]].SourceRow)
-            : WitSqlValue.Null;
-
         for (int i = 0; i < sortedIndices.Count; i++)
         {
+            var row = m_windowedRows![sortedIndices[i]].SourceRow;
+            var offset = func.Arguments.Count > 1
+                ? m_evaluator.Evaluate(func.Arguments[1], row)
+                : WitSqlValue.FromInt(1);
+
             WitSqlValue value;
-            if (i - offset >= 0)
+            if (offset.IsNull)
             {
-                var lagRow = m_windowedRows![sortedIndices[i - offset]].SourceRow;
-                value = m_evaluator.Evaluate(func.Arguments[0], lagRow);
+                value = WitSqlValue.Null;
+            }
+            else if (TryShift(i, offset.AsInt64(), direction, sortedIndices.Count, out var target))
+            {
+                value = m_evaluator.Evaluate(func.Arguments[0], m_windowedRows[sortedIndices[target]].SourceRow);
             }
             else
             {
-                value = defaultValue;
+                value = func.Arguments.Count > 2
+                    ? m_evaluator.Evaluate(func.Arguments[2], row)
+                    : WitSqlValue.Null;
             }
 
-            m_windowedRows![sortedIndices[i]].WindowValues[selectIndex] = value;
+            m_windowedRows[sortedIndices[i]].WindowValues[selectIndex] = value;
         }
     }
 
-    private void EvaluateLead(
-        int selectIndex,
-        WitSqlExpressionFunctionCall func,
-        List<int> sortedIndices)
+    private static bool TryShift(int index, long offset, int direction, int count, out int target)
     {
-        if (sortedIndices.Count == 0 || func.Arguments == null || func.Arguments.Count == 0)
-            return;
+        target = 0;
 
-        // Get offset (default 1) and default value
-        int offset = func.Arguments.Count > 1
-            ? (int)m_evaluator.Evaluate(func.Arguments[1],
-                m_windowedRows![sortedIndices[0]].SourceRow).AsInt64()
-            : 1;
+        // No partition is that long, and the sum below would overflow.
+        if (offset > count || offset < -count)
+            return false;
 
-        WitSqlValue defaultValue = func.Arguments.Count > 2
-            ? m_evaluator.Evaluate(func.Arguments[2],
-                m_windowedRows![sortedIndices[0]].SourceRow)
-            : WitSqlValue.Null;
-
-        for (int i = 0; i < sortedIndices.Count; i++)
-        {
-            WitSqlValue value;
-            if (i + offset < sortedIndices.Count)
-            {
-                var leadRow = m_windowedRows![sortedIndices[i + offset]].SourceRow;
-                value = m_evaluator.Evaluate(func.Arguments[0], leadRow);
-            }
-            else
-            {
-                value = defaultValue;
-            }
-
-            m_windowedRows![sortedIndices[i]].WindowValues[selectIndex] = value;
-        }
+        target = index + direction * (int)offset;
+        return target >= 0 && target < count;
     }
 
     #endregion
