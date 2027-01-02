@@ -191,7 +191,7 @@ public sealed partial class WitSqlEngine : IDatabase, IDisposable, IAsyncDisposa
     /// <param name="timeout">Query timeout. Null uses default timeout.</param>
     /// <param name="cancellationToken">Cancellation token (optional).</param>
     /// <returns>The query result.</returns>
-    /// <exception cref="OperationCanceledException">Thrown when the query times out.</exception>
+    /// <exception cref="TimeoutException">Thrown when the query times out.</exception>
     public WitSqlResult Execute(string sql,
         IDictionary<string, object?>? parameters,
         TimeSpan? timeout,

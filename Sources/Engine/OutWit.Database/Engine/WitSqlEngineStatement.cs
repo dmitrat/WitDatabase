@@ -125,7 +125,16 @@ public sealed class WitSqlEngineStatement : IDisposable
         
         ClearParameters();
         SetParameters(parameters);
-        return Execute(cancellationToken);
+
+        try
+        {
+            return Execute(cancellationToken);
+        }
+        finally
+        {
+            // They belong to this execution: the next one without parameters must not find them.
+            m_parameters.Clear();
+        }
     }
 
     #endregion

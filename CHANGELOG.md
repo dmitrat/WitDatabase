@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### `DROP CONSTRAINT` leaves what it does not name
+
+- **Dropping a `UNIQUE` leaves the other unique constraints and indexes over the same columns.** Every unique index over
+  them went, one made by `CREATE UNIQUE INDEX` too, and the duplicates it was there to refuse were accepted. So was one
+  refused by `Email VARCHAR(50) UNIQUE` when a named constraint over `Email` was dropped.
+- **Of two named `UNIQUE` constraints over one column both can be dropped.** Duplicates were still refused.
+- **Dropping a foreign key leaves another one of the same column** to another table.
+- **`DeleteRow` of a row that is not there leaves `COUNT(*)` alone.** It went down by one.
+- **`BulkUpdate` keeps its new values apart from the parameters of the condition.** A parameter called `set0` took the
+  place of the first new value.
+- **`WitSqlEngineStatement.Execute(parameters)` lets go of the parameters when it is done**, as its documentation says. The
+  next `Execute()` found them.
+
+**If you dropped a named `UNIQUE` in 15.1.0 or before** and the column has another one, or had a unique index, look whether
+the index is still there and the column holds duplicates.
+
 ### What a foreign key does to other rows follows the rules
 
 - **A cascading delete fires the `DELETE` triggers of the rows it takes**, on every level. It fired none, so an audit

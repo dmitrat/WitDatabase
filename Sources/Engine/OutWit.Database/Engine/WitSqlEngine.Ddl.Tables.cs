@@ -914,30 +914,62 @@ public sealed partial class WitSqlEngine
                 "Dropping PRIMARY KEY constraint is not supported. This would require rebuilding the table.");
         }
 
-        // For a UNIQUE constraint, drop the index that enforces it - found by its COLUMNS rather than
-        // by a name guessed from the constraint's.
-        //
-        // It used to look for "UQ_<table>_<constraint>", which is not what anything creates: a
-        // constraint written as CONSTRAINT UQ_Email UNIQUE (Email) would have been looked for under
-        // UQ_T_UQ_Email. Nothing created an index for a UNIQUE constraint at all until 2026-08-09, so
-        // the mismatch cost nothing and could not be seen; the moment one existed, dropping the
-        // constraint left the index behind and the duplicate it was meant to allow was still refused.
         if (constraint.Type == ConstraintType.Unique && constraint.Columns is { Count: > 0 } columns)
         {
-            var enforcing = GetTableIndexes(tableName)
-                .Where(index => index.IsUnique && !index.IsPrimaryKey)
-                .Where(index => index.Columns.Count == columns.Count &&
-                                index.Columns.All(ic =>
-                                    columns.Any(c => c.Equals(ic, StringComparison.OrdinalIgnoreCase))))
-                .Select(index => index.Name)
-                .ToList();
-
-            foreach (var name in enforcing)
-                DropIndex(name);
+            DropUniqueConstraint(tableName, constraintName, columns);
+            return;
         }
 
         // Remove constraint from schema
         m_schema.DropConstraint(tableName, constraintName);
+    }
+
+    /// <summary>
+    /// Drops a UNIQUE constraint with the index that enforces it, and no other index.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The index is one of two. <c>ADD CONSTRAINT</c> makes an index of the constraint's own name;
+    /// <c>CREATE TABLE</c> makes an implicit one for the columns, which serves every UNIQUE it has on
+    /// them and goes with the last.
+    /// </para>
+    /// <para>
+    /// In 15.1.0 and before every unique index over the same columns went. So did one the user had
+    /// created, and that of another UNIQUE, and the duplicates it was there to refuse were accepted.
+    /// </para>
+    /// </remarks>
+    private void DropUniqueConstraint(string tableName, string constraintName, IReadOnlyList<string> columns)
+    {
+        bool IsOverTheColumns(IReadOnlyList<string> names) =>
+            names.Count == columns.Count &&
+            names.All(name => columns.Any(column => column.Equals(name, StringComparison.OrdinalIgnoreCase)));
+
+        var indexes = GetTableIndexes(tableName)
+            .Where(index => index.IsUnique && !index.IsPrimaryKey && IsOverTheColumns(index.Columns))
+            .ToList();
+
+        // By its ending, for the table may have had another name when the constraint was added.
+        var own = indexes.FirstOrDefault(index => !index.IsImplicit &&
+            index.Name.StartsWith("UQ_", StringComparison.OrdinalIgnoreCase) &&
+            index.Name.EndsWith($"_{constraintName}", StringComparison.OrdinalIgnoreCase));
+
+        m_schema.DropConstraint(tableName, constraintName, isOwnIndexOnly: own != null);
+
+        if (own != null)
+        {
+            DropIndex(own.Name);
+            return;
+        }
+
+        var table = m_schema.GetTable(tableName)!;
+        var isStillAsked = (table.UniqueConstraints ?? []).Any(IsOverTheColumns) ||
+            columns.Count == 1 && table.GetColumn(columns[0]) is { IsUnique: true };
+
+        if (isStillAsked)
+            return;
+
+        foreach (var index in indexes.Where(index => index.IsImplicit))
+            DropIndex(index.Name);
     }
 
     #endregion

@@ -241,8 +241,14 @@ public sealed partial class WitSqlEngine
         if (setValues.Count == 0)
             throw new ArgumentException("At least one SET value must be specified.", nameof(setValues));
 
-        // Build UPDATE statement
-        var setClauses = setValues.Keys.Select((col, i) => $"{col} = @set{i}").ToArray();
+        // Build UPDATE statement. The new values are parameters beside those of the condition and need
+        // names that it does not use: "Name = @set0" put the name into the first column.
+        var prefix = "set";
+        while (whereParameters != null &&
+               whereParameters.Keys.Any(key => key.TrimStart('@', ':', '$').StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
+            prefix += "_";
+
+        var setClauses = setValues.Keys.Select((col, i) => $"{col} = @{prefix}{i}").ToArray();
         var setClause = string.Join(", ", setClauses);
         var sql = $"UPDATE {tableName} SET {setClause}";
 
@@ -256,7 +262,7 @@ public sealed partial class WitSqlEngine
         var setValuesList = setValues.Values.ToArray();
         for (int i = 0; i < setValuesList.Length; i++)
         {
-            parameters[$"set{i}"] = setValuesList[i];
+            parameters[$"{prefix}{i}"] = setValuesList[i];
         }
 
         if (whereParameters != null)

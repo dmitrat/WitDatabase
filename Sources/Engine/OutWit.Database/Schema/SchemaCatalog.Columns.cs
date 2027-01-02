@@ -416,41 +416,38 @@ public sealed partial class SchemaCatalog
                 return table.With(x => x.CheckExpressions, remaining.Count > 0 ? remaining : null);
             }
 
-            case ConstraintType.Unique when dropped.Columns != null && table.UniqueConstraints != null:
+            case ConstraintType.Unique when dropped.Columns != null:
             {
-                var remaining = RemoveFirst(table.UniqueConstraints, u => SameColumns(u, dropped.Columns));
+                var remaining = RemoveFirst(table.UniqueConstraints ?? [], u => SameColumns(u, dropped.Columns));
 
                 var updated = table.With(x => x.UniqueConstraints, remaining.Count > 0 ? remaining : null);
 
                 // A single-column UNIQUE also marks the column itself, and validation reads that mark, so
                 // leaving it behind would keep refusing duplicates after the constraint was dropped.
-                // Cleared only when nothing else still covers the column - another UNIQUE, named or not.
-                if (dropped.Columns.Count == 1)
+                // Cleared only when no other UNIQUE of the CREATE TABLE covers the column, named or not,
+                // written at the column or after them. One that ADD CONSTRAINT brought has an index and
+                // a check of its own and needs no mark: counting it kept the mark when it went as well.
+                if (dropped.Columns.Count == 1 && !remaining.Any(u => SameColumns(u, dropped.Columns)))
                 {
-                    var column = dropped.Columns[0];
-
-                    var stillCovered =
-                        remaining.Any(u => u.Count == 1 && SameColumns(u, dropped.Columns))
-                        || (updated.NamedConstraints?.Any(c =>
-                                c.Type == ConstraintType.Unique && SameColumns(c.Columns, dropped.Columns))
-                            ?? false);
-
-                    if (!stillCovered)
+                    foreach (var col in updated.Columns.Where(c =>
+                                 c.Name.Equals(dropped.Columns[0], StringComparison.OrdinalIgnoreCase)))
                     {
-                        foreach (var col in updated.Columns.Where(c =>
-                                     c.Name.Equals(column, StringComparison.OrdinalIgnoreCase)))
-                        {
-                            col.IsUnique = false;
-                        }
+                        col.IsUnique = false;
                     }
                 }
 
                 return updated;
             }
 
-            case ConstraintType.ForeignKey when dropped.Columns != null && table.ForeignKeys != null:
+            case ConstraintType.ForeignKey when dropped.ForeignKey is { } foreignKey && table.ForeignKeys != null:
             {
-                var remaining = RemoveFirst(table.ForeignKeys, fk => SameColumns(fk.Columns, dropped.Columns));
+                // The one that was dropped and not another of the same columns: a column may refer to
+                // two tables.
+                var remaining = RemoveFirst(table.ForeignKeys, fk =>
+                    SameColumns(fk.Columns, foreignKey.Columns)
+                    && string.Equals(fk.ForeignTable, foreignKey.ForeignTable, StringComparison.OrdinalIgnoreCase)
+                    && SameColumns(fk.ForeignColumns ?? [], foreignKey.ForeignColumns ?? [])
+                    && fk.OnDelete == foreignKey.OnDelete && fk.OnUpdate == foreignKey.OnUpdate);
 
                 return table.With(x => x.ForeignKeys, remaining.Count > 0 ? remaining : null);
             }
@@ -479,7 +476,13 @@ public sealed partial class SchemaCatalog
     /// <summary>
     /// Drops a named constraint from an existing table.
     /// </summary>
-    public void DropConstraint(string tableName, string constraintName)
+    /// <param name="tableName">The table.</param>
+    /// <param name="constraintName">The constraint's name.</param>
+    /// <param name="isOwnIndexOnly">
+    /// True for a UNIQUE that ADD CONSTRAINT brought. It is nowhere but under its name and in its own
+    /// index, so what the table says of the same columns belongs to another constraint and stays.
+    /// </param>
+    public void DropConstraint(string tableName, string constraintName, bool isOwnIndexOnly = false)
     {
         m_lock.EnterWriteLock();
         try
@@ -502,7 +505,7 @@ public sealed partial class SchemaCatalog
 
             var updated = table.With(x => x.NamedConstraints, constraints.Count > 0 ? constraints : null);
 
-            m_tables[tableName] = RemoveEnforcementFor(dropped, updated);
+            m_tables[tableName] = isOwnIndexOnly ? updated : RemoveEnforcementFor(dropped, updated);
             SaveSchema();
         }
         finally

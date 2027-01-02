@@ -333,11 +333,12 @@ public sealed partial class WitSqlEngine
         
         if (table != null)
         {
+            // No such row: nothing to delete, and nothing to take from the count.
             var oldValue = GetFromStore(key);
-            if (oldValue != null)
-            {
-                oldRow = table.DeserializeRow(oldValue);
-            }
+            if (oldValue == null)
+                return;
+
+            oldRow = table.DeserializeRow(oldValue);
         }
 
         // Delete the row

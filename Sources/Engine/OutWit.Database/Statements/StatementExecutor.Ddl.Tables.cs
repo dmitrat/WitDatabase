@@ -275,6 +275,11 @@ public sealed partial class StatementExecutor
         List<IReadOnlyList<string>> tableUniqueConstraints,
         List<DefinitionNamedConstraint> namedConstraints)
     {
+        // Columns that say UNIQUE themselves. A named UNIQUE over the same column may be dropped, and
+        // then this one has to be found again.
+        var uniqueByThemselves = columns.Where(column => column.IsUnique).Select(column => column.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         foreach (var constraint in constraints)
         {
             // A constraint declared with a name keeps it. Recorded alongside the enforcement structures
@@ -307,6 +312,9 @@ public sealed partial class StatementExecutor
                     // Only mark as column-level unique if single column
                     if (uc.Columns.Count == 1)
                     {
+                        if (!string.IsNullOrEmpty(uc.Name) && uniqueByThemselves.Remove(uc.Columns[0]))
+                            tableUniqueConstraints.Add(uc.Columns.ToList());
+
                         var ucCol = columns.FirstOrDefault(c => 
                             c.Name.Equals(uc.Columns[0], StringComparison.OrdinalIgnoreCase));
                         if (ucCol != null)
