@@ -5,7 +5,7 @@ The engine's changelog is `/CHANGELOG.md`.
 
 ## 3.2.0
 
-**Engine: 16.0.0**, with what the engine's changelog lists under Unreleased, and that is the first reason for this release.
+**Engine: 16.0.0**, with what the engine's changelog lists under 16.1.0, and that is the first reason for this release.
 The engine of 3.1.2 answered some statements wrongly and said nothing: `DELETE FROM A WHERE EXISTS (SELECT 1 FROM B WHERE
 B.Id = A.Id)` emptied the table, and `SELECT *` over a join gave the values of other columns. If you changed data from a
 query tab, read the section of 16.0.0 in the engine's changelog.
