@@ -121,9 +121,9 @@ public sealed class WitSqlEngineKeyUpdateTests : WitSqlEngineTestsBase
     public void ARolledBackMoveLeavesTheRowWhereItWasTest()
     {
         m_engine.Execute("BEGIN TRANSACTION");
-        m_engine.Execute("SAVEPOINT before");
+        m_engine.Execute("SAVEPOINT start_of_it");
         m_engine.Execute("UPDATE Goods SET Id = 100 WHERE Id = 1");
-        m_engine.Execute("ROLLBACK TO SAVEPOINT before");
+        m_engine.Execute("ROLLBACK TO SAVEPOINT start_of_it");
 
         Assert.That(Ids("Code = 1"), Is.EqualTo("1"), "after the savepoint");
 
